@@ -506,3 +506,10 @@ P0 地基（PSRAM/Console/名字表/auth_key）
 - **relay 踢醒补丁**（`c772ee71`，feat/xiaozhi-relay）：板子残链死锁（自以为链着→不重播；新 relay 只等 hello）拔线才能解——现在开口 8 s 无 hello 自动发 T_CLOSE，板子 5 s 内重播，14 s 全链自愈。任意重启顺序自愈。
 - **今日总账**：语音全链（ASR 真凶=空壳模型，串口互串与踢醒为真修复）、ONNX int8（RSS -62%、延迟 -75%）、单次会话、天气、告别语静默、新提示词+emoji 脸、三态脸+闲置时间轴、消息提醒三事件+固定话术缓存、cron 提醒模板、一键起停。全部真机验收。
 - **运行手册**：日常起 `moji-start.ps1`、停 `moji-stop.ps1`；提醒模板与全部坑见技能 `esp32s3-device/references/movecall-moji-esp32s3/xiaozhi-notify-hub.md`。
+
+## 15. 2026-12-07 发布：GitHub 伞仓 Xiaozhi-Reminder-Moji v0.1
+
+- 仓库 https://github.com/blacksamuraiiii/Xiaozhi-Reminder-Moji（public，Release v0.1）。
+- 结构：README + .gitignore + notes/ + tools/，两个 fork 以 **git submodule** 锚定（固件 `503911a`@feat/usb-serial、服务端 `802761b`@feat/notify-hub）；relay 属老项目仓库、README 单列引用。
+- 隐私清扫过闸：notes/tools 无密钥无 MAC 无内网 IP（唯一命中是占位符示例）；11 份历史日志移入 `logs/`（gitignored），现役 relay-moji.log / xiaozhi-hub.log 留根目录由 `*.log` 规则兜底；真实 key 只存服务端 `data/.config.yaml`（本地不入库）。
+- Release 说明按「正式版一条」口径，不逐条罗列。
