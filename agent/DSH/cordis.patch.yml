@@ -1,0 +1,10 @@
+# 小智提醒板推送：三个事件 → 中台 POST /api/notify。
+# 其余设置走 index.js 里的缺省值；按需在本行 config 里覆盖，例如：
+#   url: http://127.0.0.1:8003/api/notify
+#   kind: silent            # 只出脸 + 字幕，不发声
+#   keyFile: <中台 data/.config.yaml 的绝对路径>   # 不写则自动找仓库内那份
+- insert:
+    - id: xiaozhi-notify
+      name: '@local/dsh-xiaozhi-notify'
+      config:
+        enabled: true

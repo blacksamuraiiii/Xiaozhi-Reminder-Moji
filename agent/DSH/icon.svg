@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="Notification bell">
+  <path d="M12 25V16.5a6 6 0 0 1 12 0V25Z" fill="#5a6b8f"/>
+  <rect x="16.8" y="6.9" width="2.4" height="3.2" rx="1.2" fill="#5a6b8f"/>
+  <rect x="9.8" y="24.4" width="16.4" height="2.4" rx="1.2" fill="#5a6b8f"/>
+  <circle cx="18" cy="28.9" r="1.9" fill="#e8a33d"/>
+</svg>

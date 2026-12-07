@@ -1,0 +1,11 @@
+{
+  "name": "workbuddy-xiaozhi-notify",
+  "description": "Pushes WorkBuddy permission prompts, questions, and completed turns to the Xiaozhi reminder board.",
+  "version": "0.1.0",
+  "author": {
+    "name": "blacksamurai"
+  },
+  "license": "MIT",
+  "keywords": ["xiaozhi", "notify", "hook", "moji", "reminder"],
+  "category": "notification"
+}
