@@ -3,7 +3,9 @@
 # Start-Process wsl.exe). The wsl.exe process is the service handle: kill it and
 # the hub dies; the log still lands in the project dir.
 HUB_DIR=/mnt/c/Users/black_samurai/Documents/code/Project/202612Xiaozhi-Reminder-Moji/xiaozhi-esp32-moji-server/main/xiaozhi-server
-HUB_LOG=/mnt/c/Users/black_samurai/Documents/code/Project/202612Xiaozhi-Reminder-Moji/xiaozhi-hub.log
+# Per-boot timestamped log under logs/ (relay logs land there too).
+HUB_LOG=/mnt/c/Users/black_samurai/Documents/code/Project/202612Xiaozhi-Reminder-Moji/logs/hub-$(date +%Y%m%d-%H%M%S).log
+mkdir -p "$(dirname "$HUB_LOG")"
 
 if ss -tln | grep -q ':8000 '; then
     echo up

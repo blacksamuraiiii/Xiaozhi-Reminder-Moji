@@ -43,10 +43,12 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
    ```powershell
    powershell -File tools\moji-start.ps1    # hub(WSL) + relay(Windows) 一键全起
    ```
+   或直接双击 `tools\start.bat`（bat 是双击入口，ps1 是实现——双击 ps1 默认只会打开记事本）。
    服务端密钥与 LLM key 写在其 `main/xiaozhi-server/data/.config.yaml`（本地文件，不入库）。
 4. **接 Hermes 提醒**：`~/.hermes/scripts/hook-notify.sh` 三个分支推 `/api/notify`；定时提醒 =
    一次性 cron 任务、prompt 内嵌 curl（模板见 `notes/`）。
-5. **日常**：`moji-start.ps1` 起、`moji-stop.ps1` 停；对 Hermes 说「N 分钟后提醒我 X」即建提醒。
+5. **日常**：`start.bat` / `stop.bat` / `restart.bat` 双击起停；`server-enable.bat` / `server-disable.bat`
+   管登录自启（Startup 文件夹零提权，装好后每次开机自动拉链）。对 Hermes 说「N 分钟后提醒我 X」即建提醒。
 
 ## 硬件
 

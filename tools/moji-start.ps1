@@ -23,6 +23,9 @@ if ($hubUp -match 'up') {
 }
 
 # 2. Relay (Windows): idempotent, same trick as the gadget project's relay_start.ps1.
+# Log naming: per-launch timestamp under logs/ (no more numbered generations).
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$relayLog = "C:\Users\black_samurai\Documents\code\Project\202612Xiaozhi-Reminder-Moji\logs\relay-$stamp.log"
 $running = Get-CimInstance Win32_Process |
     Where-Object { $_.CommandLine -like '*usb_relay.py*--target*ws://127.0.0.1:8000*' }
 if ($running) {
