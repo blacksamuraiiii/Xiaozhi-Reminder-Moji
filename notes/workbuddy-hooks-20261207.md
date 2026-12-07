@@ -86,7 +86,7 @@ CwdChanged  UserPromptExpansion
 
 **为什么不用 `PermissionRequest` 做主触发**：它在 `applyModeFinalization` 里、**自动审批之前**
 派发（auto 模式下先问钩子、再由辅助模型裁决），用户全程没被打扰却会触发——放到板子上就是
-「WorkBuddy 需要你授权」的假警报。我们的做法是：默认只认 `Notification`，
+「WorkBuddy需要你授权」的假警报。我们的做法是：默认只认 `Notification`，
 `install.mjs --with-permission-request` 才加挂它做兜底，脚本内部 8 秒窗口去重把两条并成一条。
 
 ## 4. 执行环境实测

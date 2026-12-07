@@ -25,7 +25,16 @@ TMP="$(mktemp -d)"
 gen() {
     local text="$1"
     local name="$2"
-    "$PY" -m edge_tts --voice "$VOICE" --text "$text" --write-media "$TMP/$name.mp3" >/dev/null
+    local attempt
+    # edge-tts 偶发 NoAudioReceived（服务端抽风），重试三次再判失败
+    for attempt in 1 2 3; do
+        if "$PY" -m edge_tts --voice "$VOICE" --text "$text" --write-media "$TMP/$name.mp3" >/dev/null 2>&1 \
+            && [ -s "$TMP/$name.mp3" ]; then
+            break
+        fi
+        [ "$attempt" = 3 ] && { echo "edge-tts 合成失败：$text" >&2; exit 1; }
+        sleep 2
+    done
     # 首句静音 500 ms：实测“连接后的第一条提醒”首字会抖，后续正常——板子从 idle 进
     # speaking 时解码/功放还没稳住，200 ms 不够；尾部留 200 ms 防止最后一个字被 stop 截断。
     "$FFMPEG" -y -loglevel error -i "$TMP/$name.mp3" \

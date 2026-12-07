@@ -5,9 +5,9 @@ Windows 弹窗 / 结果区行为完全不变，推送是纯旁路：**永远 exi
 
 | 事件 | 板子表现 | 中台表情 | 挂载点（WorkBuddy hook） |
 |---|---|---|---|
-| 需要你授权 | 「WorkBuddy 需要你授权」 | silly | `Notification`，`notification_type == permission_prompt` |
-| 需要你做出选择 | 「WorkBuddy 需要你做出选择」 | shocked | `PreToolUse`，`tool_name == AskUserQuestion` |
-| 一轮任务完成 | 「WorkBuddy 任务已完成」 | excited | `Stop` |
+| 需要你授权 | 「WorkBuddy需要你授权」 | silly | `Notification`，`notification_type == permission_prompt` |
+| 需要你做出选择 | 「WorkBuddy需要你做出选择」 | shocked | `PreToolUse`，`tool_name == AskUserQuestion` |
+| 一轮任务完成 | 「WorkBuddy任务已完成」 | excited | `Stop` |
 
 推送走中台 `POST /api/notify`（`X-Notify-Key` 鉴权）。中台不在线、密钥缺失、板子离线
 都只写调试日志（默认关闭），不影响 WorkBuddy。
@@ -48,7 +48,7 @@ node agent\WorkBuddy\install.mjs --uninstall     # 摘掉（只删本插件写�
 ## 验证
 
 ```powershell
-# 1) 链路自检：板子应出 excited 脸说「WorkBuddy 任务已完成」
+# 1) 链路自检：板子应出 excited 脸说「WorkBuddy任务已完成」
 node agent\WorkBuddy\notify.mjs --selftest
 
 # 2) 判定自检：不推送，只看这条 payload 会被判成什么
@@ -61,12 +61,12 @@ echo '{"hook_event_name":"SubagentStop"}' | node agent\WorkBuddy\notify.mjs --ex
 真实触发（装完、新任务里）：
 
 - 让 WorkBuddy 干一件需要授权的事（写系统目录、跑高危命令）→ 板子出 silly 脸说
-  「WorkBuddy 需要你授权」。
-- 让它问你一个问题（做选择）→ 板子出 shocked 脸说「WorkBuddy 需要你做出选择」。
-- 随便聊完一轮 → 板子出 excited 脸说「WorkBuddy 任务已完成」，说完自动回待机。
+  「WorkBuddy需要你授权」。
+- 让它问你一个问题（做选择）→ 板子出 shocked 脸说「WorkBuddy需要你做出选择」。
+- 随便聊完一轮 → 板子出 excited 脸说「WorkBuddy任务已完成」，说完自动回待机。
 
 看日志：`WB_NOTIFY_DEBUG=1` 时每次判定与 HTTP 结果写进 `%TEMP%\workbuddy-notify.log`
-（正常是 `推送 done → excited「WorkBuddy 任务已完成」` 后跟 `HTTP 202 {"ok":true,…}`；
+（正常是 `推送 done → excited「WorkBuddy任务已完成」` 后跟 `HTTP 202 {"ok":true,…}`；
 中台没起是 `推送失败：connect ECONNREFUSED …`）。
 
 ## 配置（环境变量，全都有缺省）

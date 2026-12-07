@@ -1,9 +1,9 @@
 /**
  * 小智提醒板推送插件（DSH Host 侧）：把三个工作事件实时镜像到一块板子上。
  *
- *   需要授权（approval/request）        → silly  「DSH 需要你授权」
- *   需要选择（user-questions/request）  → shocked「DSH 需要你做出选择」
- *   一轮完成（turn/end, completed）     → excited「DSH 任务已完成」
+ *   需要授权（approval/request）        → silly  「DSH需要你授权」
+ *   需要选择（user-questions/request）  → shocked「DSH需要你做出选择」
+ *   一轮完成（turn/end, completed）     → excited「DSH任务已完成」
  *
  * 推送走中台 POST /api/notify（X-Notify-Key 鉴权）。中台不在线、密钥缺失、板子离线
  * 都只写日志，绝不影响 DSH 本身：审批与提问是 waterfall 监听器，必须原样调用 next()
@@ -41,9 +41,9 @@ const DEFAULTS = {
   includeSubagents: false,
   events: { approval: true, question: true, done: true },
   texts: {
-    approval: 'DSH 需要你授权',
-    question: 'DSH 需要你做出选择',
-    done: 'DSH 任务已完成',
+    approval: 'DSH需要你授权',
+    question: 'DSH需要你做出选择',
+    done: 'DSH任务已完成',
   },
   emotions: { approval: 'silly', question: 'shocked', done: 'excited' },
 }

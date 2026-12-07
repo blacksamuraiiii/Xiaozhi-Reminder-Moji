@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "小智提醒板推送",
-    "description": "DSH 需要你的时候，让桌上的小智提醒板出表情脸 + 说一句话：需要授权 → silly「DSH 需要你授权」，需要选择 → shocked「DSH 需要你做出选择」，一轮完成 → excited「DSH 任务已完成」。每次推送就是一次 POST 中台 /api/notify；共用鉴权密钥默认从中台自己的 data/.config.yaml 读取，也可用 config.key 或 config.keyFile 指定。子代理会话保持静默，取消或报错的一轮不播报；中台不在线时只留一行日志就放弃，不影响 DSH 本身。在「插件」里关掉本插件即停止全部推板。"
+    "description": "DSH 需要你的时候，让桌上的小智提醒板出表情脸 + 说一句话：需要授权 → silly「DSH需要你授权」，需要选择 → shocked「DSH需要你做出选择」，一轮完成 → excited「DSH任务已完成」。每次推送就是一次 POST 中台 /api/notify；共用鉴权密钥默认从中台自己的 data/.config.yaml 读取，也可用 config.key 或 config.keyFile 指定。子代理会话保持静默，取消或报错的一轮不播报；中台不在线时只留一行日志就放弃，不影响 DSH 本身。在「插件」里关掉本插件即停止全部推板。"
   }
 }

@@ -4,9 +4,9 @@ DSH 桌面端的三个工作事件实时镜像到小智提醒板（板子出表�
 
 | 事件 | 板子表现 | 中台表情 | 挂载点 |
 |---|---|---|---|
-| 需要授权（沙箱提权、危险操作） | 「DSH 需要你授权」 | silly | `approval/request` waterfall |
-| 需要你做选择（含计划评审） | 「DSH 需要你做出选择」 | shocked | `user-questions/request` waterfall |
-| 一轮任务完成 | 「DSH 任务已完成」 | excited | `turn/end`（`completed`） |
+| 需要授权（沙箱提权、危险操作） | 「DSH需要你授权」 | silly | `approval/request` waterfall |
+| 需要你做选择（含计划评审） | 「DSH需要你做出选择」 | shocked | `user-questions/request` waterfall |
+| 一轮任务完成 | 「DSH任务已完成」 | excited | `turn/end`（`completed`） |
 
 子代理（subagent）会话不播报；取消、报错、超上限的一轮也不播报。三条话术走中台
 `POST /api/notify`（`X-Notify-Key` 鉴权），中台不在线只写一行日志，不影响 DSH。
@@ -53,10 +53,10 @@ DSH 桌面端的三个工作事件实时镜像到小智提醒板（板子出表�
 ## 验证
 
 - 让 DSH 干一件需要授权的事（例如带 `sandbox_permissions` 的越界写入）→ 板子出 silly 脸说
-  「DSH 需要你授权」。
-- 让 DSH 用 `ask_user_question` 或退出计划模式 → 板子出 shocked 脸说「DSH 需要你做出选择」。
-- 随便聊完一轮 → 板子出 excited 脸说「DSH 任务已完成」，说完自动回待机。
-- 看日志确认：正常是 `[xiaozhi-notify] done → excited「DSH 任务已完成」` 后跟
+  「DSH需要你授权」。
+- 让 DSH 用 `ask_user_question` 或退出计划模式 → 板子出 shocked 脸说「DSH需要你做出选择」。
+- 随便聊完一轮 → 板子出 excited 脸说「DSH任务已完成」，说完自动回待机。
+- 看日志确认：正常是 `[xiaozhi-notify] done → excited「DSH任务已完成」` 后跟
   `已推送 … {"ok":true,…}`；中台没起是 `推送失败：connect ECONNREFUSED …`。
 
 ## 说明

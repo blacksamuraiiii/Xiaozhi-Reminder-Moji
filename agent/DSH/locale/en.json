@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Xiaozhi board notifier",
-    "description": "Puts a face and one spoken sentence on the Xiaozhi reminder board when DSH needs you: approval request → silly「DSH 需要你授权」, question → shocked「DSH 需要你做出选择」, completed turn → excited「DSH 任务已完成」. Each push is one POST to the local hub's /api/notify; the shared auth key is read from the hub's data/.config.yaml unless config.key or config.keyFile supplies it. Subagent sessions stay silent, cancelled or failed turns are not announced, and when the hub is offline the push is dropped after one log line — DSH itself is never affected. Turn off the plugin in Plugins to stop all board pushes."
+    "description": "Puts a face and one spoken sentence on the Xiaozhi reminder board when DSH needs you: approval request → silly「DSH需要你授权」, question → shocked「DSH需要你做出选择」, completed turn → excited「DSH任务已完成」. Each push is one POST to the local hub's /api/notify; the shared auth key is read from the hub's data/.config.yaml unless config.key or config.keyFile supplies it. Subagent sessions stay silent, cancelled or failed turns are not announced, and when the hub is offline the push is dropped after one log line — DSH itself is never affected. Turn off the plugin in Plugins to stop all board pushes."
   }
 }

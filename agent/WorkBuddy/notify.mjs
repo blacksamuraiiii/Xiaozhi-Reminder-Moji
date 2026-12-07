@@ -4,10 +4,10 @@
  *
  * 三个工作事件实时镜像到板子上（出表情脸 + 说一句话）：
  *
- *   需要授权   Notification(notification_type=permission_prompt)  → silly  「WorkBuddy 需要你授权」
+ *   需要授权   Notification(notification_type=permission_prompt)  → silly  「WorkBuddy需要你授权」
  *              （另接 PermissionRequest 兜底，同一动作 8 秒内只推一次）
- *   需要选择   PreToolUse(tool_name=AskUserQuestion)             → shocked「WorkBuddy 需要你做出选择」
- *   一轮完成   Stop(stop_hook_active=false)                      → excited「WorkBuddy 任务已完成」
+ *   需要选择   PreToolUse(tool_name=AskUserQuestion)             → shocked「WorkBuddy需要你做出选择」
+ *   一轮完成   Stop(stop_hook_active=false)                      → excited「WorkBuddy任务已完成」
  *
  * 推送走中台 POST /api/notify（X-Notify-Key 鉴权）。中台不在线、密钥缺失、板子离线
  * 一律只写调试日志（默认关闭），绝不阻塞也不改变 WorkBuddy 的行为：
@@ -42,9 +42,9 @@ const DEDUPE_MS = 8000
 
 /** 事件 → 板子表现。文本与中台 FIXED_NOTIFY_AUDIO 里的 key 必须逐字一致。 */
 const EVENTS = {
-  approval: { emotion: 'silly', text: 'WorkBuddy 需要你授权' },
-  question: { emotion: 'shocked', text: 'WorkBuddy 需要你做出选择' },
-  done: { emotion: 'excited', text: 'WorkBuddy 任务已完成' },
+  approval: { emotion: 'silly', text: 'WorkBuddy需要你授权' },
+  question: { emotion: 'shocked', text: 'WorkBuddy需要你做出选择' },
+  done: { emotion: 'excited', text: 'WorkBuddy任务已完成' },
 }
 
 function envStr(name) {
