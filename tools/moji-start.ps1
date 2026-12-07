@@ -15,7 +15,10 @@ New-Item -ItemType Directory -Force -Path $logsDir | Out-Null
 
 # 1. Hub (WSL): a hidden wsl.exe process hosts the hub in the foreground via
 #    the helper script - no daemonize tricks, the wsl.exe IS the service handle.
-$hubSh = Join-Path $PSScriptRoot 'moji-start-hub.sh'
+#    bash needs a WSL path; wsl.exe does not translate a Windows path handed to
+#    `bash <file>` (the hub then exits silently with no log). Convert explicitly.
+$hubShWin = Join-Path $PSScriptRoot 'moji-start-hub.sh'
+$hubSh = '/mnt/' + $hubShWin.Substring(0, 1).ToLower() + $hubShWin.Substring(2).Replace('\', '/')
 $hubUp = wsl.exe -e bash -lc "ss -tln | grep -q ':8000 ' && echo up || echo down"
 if ($hubUp -match 'up') {
     Write-Host 'hub: already up (port 8000)'
