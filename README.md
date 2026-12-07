@@ -24,9 +24,8 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
 |---|---|---|
 | 固件（xiaozhi-esp32 fork） | [xiaozhi-esp32-moji](https://github.com/blacksamuraiiii/xiaozhi-esp32-moji) | `feat/usb-serial` |
 | 服务端（xiaozhi-esp32-server fork） | [xiaozhi-esp32-moji-server](https://github.com/blacksamuraiiii/xiaozhi-esp32-moji-server) | `feat/notify-hub` |
-| USB relay（hermes-gadget 仓库） | [202610Hermes-Gadget-Moji](https://github.com/blacksamuraiiii/hermes-gadget-movecall-moji) 的 `tools/usb_relay.py` | `feat/xiaozhi-relay` |
 
-两个 fork 以 git submodule 锚定在本仓库；relay 脚本依赖老项目仓库，按 README 单独取。
+两个 fork 以 git submodule 锚定在本仓库；USB relay（`tools/usb_relay.py`）已收编进本仓库，源自 [hermes-gadget](https://github.com/blacksamuraiiii/hermes-gadget-movecall-moji) 项目并带上残链踢醒补丁，Windows 侧跑它的 Python 需要 `pyserial` + `websockets`（一个干净的 conda/venv 环境即可）。
 
 ## 快速开始
 

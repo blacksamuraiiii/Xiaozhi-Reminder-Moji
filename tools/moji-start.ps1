@@ -8,7 +8,7 @@ $hubVenv   = '/home/black_samurai/.venvs/xiaozhi-server/bin/python'
 $hubDir    = '/mnt/c/Users/black_samurai/Documents/code/Project/202612Xiaozhi-Reminder-Moji/xiaozhi-esp32-moji-server/main/xiaozhi-server'
 $hubLog    = '/mnt/c/Users/black_samurai/Documents/code/Project/202612Xiaozhi-Reminder-Moji/xiaozhi-hub.log'
 $relayPy   = 'C:\Users\black_samurai\miniconda3\envs\gadget-relay\pythonw.exe'
-$relayDir  = 'C:\Users\black_samurai\Documents\code\Project\202610Hermes-Gadget-Moji\tools\usb_relay.py'
+$relayDir  = 'C:\Users\black_samurai\Documents\code\Project\202612Xiaozhi-Reminder-Moji\tools\usb_relay.py'
 $relayLog  = 'C:\Users\black_samurai\Documents\code\Project\202612Xiaozhi-Reminder-Moji\relay-moji.log'
 
 # 1. Hub (WSL): a hidden wsl.exe process hosts the hub in the foreground via
