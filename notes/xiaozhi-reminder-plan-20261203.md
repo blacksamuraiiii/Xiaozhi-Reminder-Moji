@@ -513,3 +513,10 @@ P0 地基（PSRAM/Console/名字表/auth_key）
 - 结构：README + .gitignore + notes/ + tools/，两个 fork 以 **git submodule** 锚定（固件 `503911a`@feat/usb-serial、服务端 `802761b`@feat/notify-hub）；relay 属老项目仓库、README 单列引用。
 - 隐私清扫过闸：notes/tools 无密钥无 MAC 无内网 IP（唯一命中是占位符示例）；11 份历史日志移入 `logs/`（gitignored），现役 relay-moji.log / xiaozhi-hub.log 留根目录由 `*.log` 规则兜底；真实 key 只存服务端 `data/.config.yaml`（本地不入库）。
 - Release 说明按「正式版一条」口径，不逐条罗列。
+
+### 15:20 收官二批：bat 化、自启、日志时间轴、agent/ 目录
+
+- **双击入口**（tools/，GBK+chcp936+%SystemRoot% 老项目定案）：start/stop/restart.bat 薄壳包 ps1；server-enable/disable.bat 管登录自启。schtasks ONLOGON 实测「拒绝访问」要提权 → 改 Startup 文件夹 + moji-autostart.vbs 隐藏启动器（零提权），双向实测通过，默认开启。
+- **日志时间轴**：起停脚本改为每次启动写 `logs/hub-<时间戳>.log` / `logs/relay-<时间戳>.log`；13 份历史数字件按 mtime 改名归位，根目录清零。
+- **agent/ 目录**（用户定案）：`agent/<name>/` 按助手分家存接入件；首批 `agent/hermes/`（hook-notify.sh v0.7 + 安装 README 含 config.yaml 接线原文），后续 DSH/workbuddy 各建子目录。
+- restart.bat 未整条实测（其两组成部分 stop.bat/start.bat 本小时各自实测通过，纯拼接）。
