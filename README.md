@@ -54,6 +54,7 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
    DSH 侧装 `agent/DSH/`（Host 插件，审批 / 提问 / 完成三事件推同一接口）。
    WorkBuddy 侧一行接线：`node agent\WorkBuddy\install.mjs`（写 `~/.workbuddy/settings.json` 的
    hooks，`--project` 可只装当前项目，`--uninstall` 摘除），详见 `agent/WorkBuddy/README.md`。
+   三路共用的接口、事件映射、缓存音频与安全规约见 `agent/README.md`（新增助手照此写）。
 5. **日常**：`start.bat` / `stop.bat` / `restart.bat` 双击起停；`server-enable.bat` / `server-disable.bat`
    管登录自启（Startup 文件夹零提权，装好后每次开机自动拉链）。对 Hermes 说「N 分钟后提醒我 X」即建提醒。
 

@@ -24,7 +24,11 @@ gen() {
     local text="$1"
     local name="$2"
     "$PY" -m edge_tts --voice "$VOICE" --text "$text" --write-media "$TMP/$name.mp3" >/dev/null
-    "$FFMPEG" -y -loglevel error -i "$TMP/$name.mp3" -ar 24000 -ac 1 -c:a pcm_s16le "$OUT/$name.wav"
+    # 首部 500 ms 静音：板子从 idle 进 speaking 的头 200 ms 解码/功放不稳，连接后第一条
+    # 提醒的首字会被拖出颤音（200 ms 试过不够，500 ms 实测干净）；尾部 200 ms 防止尾字被 stop 截断。
+    "$FFMPEG" -y -loglevel error -i "$TMP/$name.mp3" \
+        -af "adelay=500:all=1,apad=pad_dur=0.20" \
+        -ar 24000 -ac 1 -c:a pcm_s16le "$OUT/$name.wav"
     printf '%s  %s bytes  %s\n' "$name.wav" "$(stat -c %s "$OUT/$name.wav")" "$text"
 }
 
