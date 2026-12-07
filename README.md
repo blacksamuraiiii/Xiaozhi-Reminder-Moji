@@ -1,0 +1,65 @@
+# Xiaozhi-Reminder-Moji
+
+桌面提醒屏：一块 [movecall-moji-esp32s3](https://oshwhub.com/movecall/moji-xiaozhi-ai-derivative-editi)（1.28" 圆屏 ESP32-S3）跑小智语音助手，Hermes Agent 的审批 / 提问 / 任务完成 / 定时提醒实时推上板子——出一张表情脸，说一句话。
+
+## 架构
+
+```
+板子 (USB Serial/JTAG, SLIP 帧)
+   │  麦克风 16k opus ↑   TTS 音频 ↓   [dev] 日志穿插（与帧写共用一把锁）
+relay (Windows pythonw, tools/usb_relay.py)
+   │  WebSocket, 断链自动踢醒残链板子（14 s 全链自愈）
+xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
+   │
+   ├── 对话：唤醒 → listening 脸 → thinking 脸 → 情绪脸回复 → 回待机
+   ├── HTTP POST /api/notify ← Hermes hooks（审批→silly / 提问→shocked / 完成→excited）
+   └── cron 提醒任务（prompt 内嵌 curl，到点播报）
+```
+
+28 张表情脸全量在用：唤醒 happy、聆听 listening、思考 thinking、回复按 emoji 情绪、闲置 20 s 一换、2 分钟眯眼、3 分钟入睡。
+
+## 仓库引用（不内嵌）
+
+| 组件 | 仓库 | 分支 |
+|---|---|---|
+| 固件（xiaozhi-esp32 fork） | [xiaozhi-esp32-moji](https://github.com/blacksamuraiiii/xiaozhi-esp32-moji) | `feat/usb-serial` |
+| 服务端（xiaozhi-esp32-server fork） | [xiaozhi-esp32-moji-server](https://github.com/blacksamuraiiii/xiaozhi-esp32-moji-server) | `feat/notify-hub` |
+| USB relay（hermes-gadget 仓库） | [202610Hermes-Gadget-Moji](https://github.com/blacksamuraiiii/hermes-gadget-movecall-moji) 的 `tools/usb_relay.py` | `feat/xiaozhi-relay` |
+
+两个 fork 以 git submodule 锚定在本仓库；relay 脚本依赖老项目仓库，按 README 单独取。
+
+## 快速开始
+
+1. **取全三份代码**：`git clone --recursive https://github.com/blacksamuraiiii/Xiaozhi-Reminder-Moji.git`
+2. **烧录固件**（WSL 编、Windows Edge Web Serial 烧）：
+   ```bash
+   export IDF_PYTHON_ENV_PATH=$HOME/.espressif/python_env/idf6.1_py3.11_env
+   . ~/esp/esp-idf/export.sh
+   cd xiaozhi-esp32-moji
+   python3 scripts/build.py movecall/moji-esp32s3 --name movecall-moji-esp32s3 --wake-word nihaoxiaozhi
+   python3 ../tools/make_flash_site.py --build build --out ~/flash-site-moji
+   # Edge 打开 http://localhost:8780/ → 选 COM 口 → Install（烧前停掉占用串口的进程）
+   ```
+3. **起服务端**（首次自动下载 int8 模型 ~239 MB）：
+   ```powershell
+   powershell -File tools\moji-start.ps1    # hub(WSL) + relay(Windows) 一键全起
+   ```
+   服务端密钥与 LLM key 写在其 `main/xiaozhi-server/data/.config.yaml`（本地文件，不入库）。
+4. **接 Hermes 提醒**：`~/.hermes/scripts/hook-notify.sh` 三个分支推 `/api/notify`；定时提醒 =
+   一次性 cron 任务、prompt 内嵌 curl（模板见 `notes/`）。
+5. **日常**：`moji-start.ps1` 起、`moji-stop.ps1` 停；对 Hermes 说「N 分钟后提醒我 X」即建提醒。
+
+## 硬件
+
+- movecall moji esp32s3（ES8311 codec + 240×240 圆屏 + USB 供电，纯 USB 无 UART 引出）
+- 音频：上行 16 k opus 直通（`CONFIG_USE_AUDIO_PROCESSOR=n`），下行 TTS 设备端重采样
+
+## 版本
+
+- **v0.1（2026-12-07）**：语音对话全链（int8 ONNX ASR）、天气、消息提醒三事件、cron 定时提醒、28 脸全量表情、单次会话、闲置时间轴、一键起停与全链自愈。
+
+## 致谢
+
+- 上游固件 [78/xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)（MIT）
+- 上游服务端 [xinnan-tech/xiaozhi-esp32-server](https://github.com/xinnan-tech/xiaozhi-esp32-server)
+- relay 与 hook 架构经验来自 [hermes-gadget](https://github.com/blacksamuraiiii/hermes-gadget-movecall-moji) 项目

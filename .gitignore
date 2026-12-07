@@ -1,0 +1,13 @@
+# 运行日志（现役件留在根目录，历史件在 logs/）
+logs/
+*.log
+
+# 两个 fork 以 submodule 引用，不在本仓库里重复跟踪其内容
+# （xiaozhi-esp32-moji/ 与 xiaozhi-esp32-moji-server/ 由 .gitmodules 锚定）
+
+# 本地临时与调试产物
+__pycache__/
+tmp/
+*.wav
+*.pyc
+flash-site/
