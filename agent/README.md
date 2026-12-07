@@ -51,6 +51,8 @@ agent/
 
 - EdgeTTS 声线 `zh-CN-XiaoxiaoNeural`（与中台 `config.yaml` 的 `EdgeTTS.voice` 一致）；
 - 24 kHz、单声道、`pcm_s16le`；
+- 编码由中台 `audio_to_data()` 按**连接采样率**处理，Opus 参数与实时 TTS 一致（24 kbps、
+  complexity 10、SIGNAL_VOICE）；不要另起编码器或写死 16k，否则缓存话术会发颤/走音。
 - **首部 500 ms 静音**：板子从 idle 进 speaking 的前 200 ms 解码/功放不稳，连接后的第一条
   提醒首字会被拖出颤音；500 ms 实测干净（200 ms 不够）。
 - **尾部 200 ms 静音**：防止最后一个字被 `tts stop` 截断。
