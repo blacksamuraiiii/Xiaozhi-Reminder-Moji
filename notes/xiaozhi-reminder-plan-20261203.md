@@ -1,6 +1,6 @@
 # 小智提醒工具：改动清单
 
-- 项目名：**xiaozhi-movecall-moji**（用户 2026-12-04 定）
+- 项目名：**Xiaozhi-Reminder-Moji**（原名 xiaozhi-movecall-moji，2026-12-07 伞形仓库发布时定名）
 - 日期：2026-12-03（2026-12-04 更新：项目名 + 28 张脸已定版并推送）
 - 状态：研究完成，只读核实，未动手。两个 fork 的头与上游一致。2026-12-03 第二轮研究：找了 21 个参考项目（§9），压力测试修正了 F1/F3/F4/S2/S3 的多处结论（名字表 28 个、F4 实例化点、S3 四条状态规矩、鉴权复用 `server.auth_key`），开发计划见 §10。2026-12-03 晚：28 张脸全部定版并推上 `blacksamuraiiii/hermes-gadget-movecall-moji` 的 `feat/emoji-xiaozhi-28` 分支（头 `828f81b`），P0.4 与 P4.4 已完成。
 - 目标（用户 2026-12-03 定）：固件基于小智魔改，保留 28 张 emoji 脸；默认语音唤醒和对话走小智（复用 Whisper + TTS，不搭新语音栈）；中台跑在本地电脑，USB 连板子（WiFi 后期）；Hermes hook 和 DSH hook 发消息到中台，中台推给板子（出脸 + 说话）。
@@ -122,16 +122,16 @@ Hermes hook ─┘  DSH hook ─┘  （只发 HTTP，不管板子）
 - 入口：`main/xiaozhi-server/app.py`，同时起 WS（8000）和 HTTP（8003）；配置 `main/xiaozhi-server/config.yaml`（`server.ip/port/http_port`，`selected_module` 默认 VAD SileroVAD / ASR FunASR / LLM ChatGLMLLM / TTS EdgeTTS，`config.yaml:239-249`）。
 - 核对项：Python 依赖装好、ffmpeg 在、EdgeTTS 能联网（断网时说话通知失败要有明确报错，不要静默丢）、`device-id` 与板子一致。
 
-## 4. Relay 任务（`tools/usb_relay.py`，在 hermes-gadget-movecall-moji 仓库里）
+## 4. Relay 任务（`tools/usb_relay.py`，已收编进本仓库）
 
-现状：SLIP 帧 `0xC0` 定界，`T_TEXT=0x01` JSON、`T_BINARY=0x02` 音频（`:38-44`）；`serial_reader`（`:380`）→ `on_frame`（`:408`）把帧原样发到 WS；`ws_reader`（`:435`）把 WS 消息写回串口；`connect_ws`（`:340`）等板子的 `T_HELLO` 才拨号，75 秒重试；控制页 `GET /status`、`POST /switch`，预设 `hermes=8765,dsh=8766`（`:79`）。
+现状：SLIP 帧 `0xC0` 定界，`T_TEXT=0x01` JSON、`T_BINARY=0x02` 音频（`:38-44`）；`serial_reader`（`:380`）→ `on_frame`（`:408`）把帧原样发到 WS；`ws_reader`（`:435`）把 WS 消息写回串口；`connect_ws`（`:340`）等板子的 `T_HELLO` 才拨号，75 秒重试。**没有控制页**（评审核实原版与收编版都没有 `GET /status`、`POST /switch`，本节此前写错了）。
 
 - **R1. 改目标**：`--target ws://127.0.0.1:8000`，`--path /xiaozhi/v1/`（`connect_ws` 里 `url = target + path`，`path` 取自 hello 或 `--path` 参数）。
 - **R2. 带 `device-id`**：服务端认 `device-id` 头或 `?device-id=` 查询参数（`websocket_server.py:85-118`）。relay 的 `connect_ws` 不传额外头，最简单是 URL 后拼 `?device-id=<id>`；id 从板子的 `T_HELLO` 里取（F4 的 hello 里带上），或加 `--device-id` 参数。
 - **R3. 去掉 subprotocol**：relay 默认带 `hermes-gadget.v1` 子协议（`connect_ws`），xiaozhi-server 不用子协议——加个开关，目标是 xiaozhi 时不传。
 - **R4. `T_HELLO` 握手**：relay 等板子先发 `T_HELLO` 才拨号。F4 的串口协议启动时必须发 `T_HELLO`（含 `device-id`、`path`），否则 relay 永远不拨号。
 - **R5. 二进制帧不用改**：Opus 音频帧走 `T_BINARY` 原样转发，`MAX_FRAME = 16 KB` 对 Opus 帧绰绰有余；真机验收时确认即可。
-- **R6. 控制页预设**：`UI_PRESETS_DEFAULT` 改成 `xiaozhi=ws://127.0.0.1:8000`（以后多中台再加）。
+- **R6. 目标默认值**：`--target` 默认改为 `ws://127.0.0.1:8000`（手动跑 relay 不再拨 Hermes 的 8765）；没有控制页可改——原计划要求改的 `UI_PRESETS_DEFAULT` 在代码里不存在。
 
 ## 5. Hook 客户端（仓库外，各写一个小件）
 
@@ -510,7 +510,7 @@ P0 地基（PSRAM/Console/名字表/auth_key）
 ## 15. 2026-12-07 发布：GitHub 伞仓 Xiaozhi-Reminder-Moji v0.1
 
 - 仓库 https://github.com/blacksamuraiiii/Xiaozhi-Reminder-Moji（public，Release v0.1）。
-- 结构：README + .gitignore + notes/ + tools/，两个 fork 以 **git submodule** 锚定（固件 `503911a`@feat/usb-serial、服务端 `802761b`@feat/notify-hub）；relay 属老项目仓库、README 单列引用。
+- 结构：README + .gitignore + notes/ + tools/，两个 fork 以 **git submodule** 锚定（固件 `503911a`@feat/usb-serial、服务端 `802761b`@feat/notify-hub）；relay 已收编进 `tools/`，README 单列引用。
 - 隐私清扫过闸：notes/tools 无密钥无 MAC 无内网 IP（唯一命中是占位符示例）；11 份历史日志移入 `logs/`（gitignored），现役 relay-moji.log / xiaozhi-hub.log 留根目录由 `*.log` 规则兜底；真实 key 只存服务端 `data/.config.yaml`（本地不入库）。
 - Release 说明按「正式版一条」口径，不逐条罗列。
 

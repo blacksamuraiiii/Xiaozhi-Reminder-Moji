@@ -28,6 +28,8 @@ if ($hosts) {
 }
 
 # ...then any hub python still alive inside WSL (earlier launch styles).
-wsl.exe -e bash -lc "pkill -f 'xiaozhi-server.*app.py' && echo 'hub: stopped' || echo 'hub: not running'"
+# Match the venv interpreter + app.py, not every process that mentions both strings
+# (an editor with .../xiaozhi-server/.../app.py would otherwise be killed, review m8).
+wsl.exe -e bash -lc "pkill -f 'xiaozhi-server/bin/python app.py' && echo 'hub: stopped' || echo 'hub: not running'"
 
 Write-Host 'done: board is standalone now (wake word still detected on-device).'

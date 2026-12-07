@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bridge an ESP32-S3 Hermes Gadget to the plugin over USB, without Wi-Fi.
+"""Bridge an xiaozhi reminder board on USB to xiaozhi-server, without Wi-Fi.
 
 The device sends SLIP frames on its USB Serial/JTAG port; the same port also
 carries the console log, so frames are told apart by the 0xC0 delimiter:
@@ -10,8 +10,8 @@ carries the console log, so frames are told apart by the 0xC0 delimiter:
     type 0x01 text      payload is UTF-8 JSON
     type 0x02 binary    payload is audio
     type 0x03 close     no payload
-    type 0x04 ping      no payload, answer with the same
-    type 0x05 hello     {"v":1,"sub":"hermes-gadget.v1","path":"/gadget","device-id":"aa:bb:.."}
+    type 0x04 ping      no payload, never answer (the device echoes, two echoes loop)
+    type 0x05 hello     {"v":1,"path":"/xiaozhi/v1/","device-id":"aa:bb:.."}
     type 0x06 hello_ack {"ok":1} or {"ok":0,"err":"..."}
 
 Point it at xiaozhi-server with ``--target ws://127.0.0.1:8000``; the board's hello
@@ -54,10 +54,12 @@ T_HELLO_ACK = 0x06
 
 MAX_FRAME = 16 * 1024
 PING_EVERY = 10.0
-IDLE_TIMEOUT = 30.0
 # How long a freshly opened port waits for the board's hello before telling a
 # stale-linked board the link is gone (it then re-announces every few seconds).
 STALE_LINK_NUDGE_S = 8.0
+# Keep nudging: a single T_CLOSE can be lost, and a board that ignores it otherwise
+# leaves the relay with no hello and no websocket until someone replugs (review M4).
+STALE_LINK_NUDGE_EVERY_S = 8.0
 # The board answers a bridge ping every few seconds, so this much silence means its
 # USB side has wedged (seen twice in one evening). The relay then reopens the port
 # and rescans for the device instead of waiting for someone to replug the cable.
@@ -75,7 +77,8 @@ PORT_MISSING_HINT_S = 120.0
 # without asking anyone to open Device Manager.
 PNP_SNAPSHOT_S = 180.0
 WS_PATH_DEFAULT = "/gadget"
-SUB_DEFAULT = "hermes-gadget.v1"
+WS_PING_INTERVAL_S = 20.0
+WS_PING_TIMEOUT_S = 20.0
 
 
 def reopen_delay(attempt: int) -> float:
@@ -197,7 +200,9 @@ class Relay:
         self.ws = None
         self.hello: dict | None = None
         self._hello_since: float | None = None   # armed at every port open
-        self._nudged = False                     # stale-link nudge sent for this open
+        self._last_nudge = 0.0                   # last stale-link T_CLOSE for this open
+        self._dial_task: asyncio.Task | None = None
+        self._no_ws_warn_at = 0.0                # throttle for "uplink frame dropped"
         self.last_rx = time.monotonic()
         self.last_tx = time.monotonic()
         self.last_device = time.monotonic()  # last byte read from the board
@@ -234,7 +239,7 @@ class Relay:
         # is linked from a relay generation that died without forwarding a close.
         # The watchdog nudges such a board with one T_CLOSE (see there).
         self.hello = None
-        self._nudged = False
+        self._last_nudge = 0.0
         self._hello_since = time.monotonic()
 
     async def recover_serial(self, why: str) -> None:
@@ -345,11 +350,24 @@ class Relay:
                 LOG.warning("[pnp] %s", line.strip())
 
     async def write_frame(self, ftype: int, payload: bytes = b"") -> None:
-        if not self.ser:
+        ser = self.ser
+        if ser is None:
+            # A frame lost because the port is down is worth one line per burst, not one
+            # per frame: the pumps would otherwise die or flood (review m1).
+            now = time.monotonic()
+            if now - self._no_ws_warn_at > 5.0:
+                self._no_ws_warn_at = now
+                LOG.warning("serial port is down; dropping frames towards the board")
             return
-        async with self.write_lock:
-            await asyncio.to_thread(self.ser.write, encode_frame(ftype, payload))
-            self.last_tx = time.monotonic()
+        try:
+            async with self.write_lock:
+                await asyncio.to_thread(ser.write, encode_frame(ftype, payload))
+                self.last_tx = time.monotonic()
+        except Exception as exc:  # noqa: BLE001 - a vanished port must not kill the pump
+            # Let the caller's loop live; the recovery path owns reopening the port.
+            LOG.warning("serial write of frame 0x%02X failed: %s", ftype, exc)
+            asyncio.create_task(self.recover_serial("write failed"), name="serial-recover")
+            return
         LOG.debug("dev <- 0x%02X %d B", ftype, len(payload))
 
     # ---- websocket --------------------------------------------------------
@@ -360,9 +378,14 @@ class Relay:
             return False
         if self.ws is not None and getattr(self.ws, "state", None) is not None and self.ws.state.name == "OPEN":
             # The board re-opens the audio channel without replugging; acknowledge without
-            # leaving a second websocket behind.
+            # leaving a second websocket behind. Refresh the timestamps so a re-hello is
+            # not mistaken for idleness (review m2).
+            self.last_rx = self.last_tx = time.monotonic()
             await self.write_frame(T_HELLO_ACK, b'{"ok":1}')
             return True
+        if self.ws is not None:
+            # A half-dead socket would otherwise be overwritten and left to the GC.
+            await self.drop_ws("redialing")
         path = self.hello.get("path") or self.args.path
         device_id = self.hello.get("device-id") or self.args.device_id
         url = self.args.target.rstrip("/") + path
@@ -373,20 +396,25 @@ class Relay:
         # A websocket subprotocol is a Hermes gadget thing; xiaozhi-server rejects nothing
         # but does not speak it either, so only send one when the device asked for it.
         sub = self.hello.get("sub") or self.args.sub
-        # A gateway restart takes the plugin off 8765 for half a minute or more, and the board
-        # cannot retry on its own: giving up after 6 s left it offline until someone replugged
-        # the USB cable. Keep trying across a whole restart.
+        # A gateway restart takes the plugin off 8000 for half a minute or more, and the
+        # board cannot retry on its own: keep trying across a whole restart. This runs in
+        # its own task (see _start_dial), so a slow dial never blocks the serial reader.
         deadline = time.monotonic() + 75
         attempt = 0
         while time.monotonic() < deadline:
             attempt += 1
             try:
+                # Library-level ping/pong: half-open links (server killed, WSL suspended)
+                # are detected without hand-rolled idle clocks (review M3). The device's
+                # 10 s T_PING only measures the USB side.
                 if sub:
                     self.ws = await connect(url, subprotocols=[sub], max_size=None,
-                                            ping_interval=None, open_timeout=10)
+                                            ping_interval=WS_PING_INTERVAL_S,
+                                            ping_timeout=WS_PING_TIMEOUT_S, open_timeout=10)
                 else:
-                    self.ws = await connect(url, max_size=None, ping_interval=None,
-                                            open_timeout=10)
+                    self.ws = await connect(url, max_size=None,
+                                            ping_interval=WS_PING_INTERVAL_S,
+                                            ping_timeout=WS_PING_TIMEOUT_S, open_timeout=10)
                 LOG.info("ws %s connected%s", url,
                          f" (subprotocol {self.ws.subprotocol})" if self.ws.subprotocol else "")
                 self.last_rx = self.last_tx = time.monotonic()
@@ -398,6 +426,22 @@ class Relay:
         await self.write_frame(T_HELLO_ACK, b'{"ok":0,"err":"no plugin"}')
         LOG.error("the plugin is not reachable at %s; is the gadget platform running?", url)
         return False
+
+    def _start_dial(self) -> None:
+        """Dial from a background task: connect_ws can retry for 75 s, and the serial
+        reader must keep draining the port meanwhile (review M2)."""
+        if self._dial_task is not None and not self._dial_task.done():
+            LOG.debug("a dial is already in flight; hello noted for it")
+            return
+        self._dial_task = asyncio.create_task(self._dial(), name="ws-dial")
+
+    async def _dial(self) -> None:
+        try:
+            await self.connect_ws()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one failed dial must not kill the reader
+            LOG.error("dial task failed: %s", exc)
 
     async def drop_ws(self, reason: str) -> None:
         if self.ws:
@@ -443,6 +487,8 @@ class Relay:
             LOG.debug("dev -> text %d B", len(payload))
             if self.ws:
                 await self.ws.send(text)
+            else:
+                self._note_uplink_dropped("text")
         elif ftype == T_BINARY:
             LOG.debug("dev -> binary %d B", len(payload))
             dump_path = os.environ.get("RELAY_DUMP_AUDIO")
@@ -456,6 +502,8 @@ class Relay:
                     LOG.warning("audio dump failed: %s", exc)
             if self.ws:
                 await self.ws.send(payload)
+            else:
+                self._note_uplink_dropped("audio")
         elif ftype == T_PING:
             LOG.debug("ping from the device")  # never answer: the device echoes, so two echoes loop
         elif ftype == T_CLOSE:
@@ -467,11 +515,18 @@ class Relay:
                 LOG.warning("bad hello: %r", payload[:120])
                 return
             LOG.info("hello: %s", self.hello)
-            await self.connect_ws()
+            self._start_dial()
         elif ftype == T_HELLO_ACK:
             LOG.info("device acknowledged: %s", payload.decode("utf-8", "replace"))
         else:
             LOG.warning("unknown frame type 0x%02X (%d B)", ftype, len(payload))
+
+    def _note_uplink_dropped(self, what: str) -> None:
+        """No websocket: say it once per burst instead of dropping bytes in silence."""
+        now = time.monotonic()
+        if now - self._no_ws_warn_at > 5.0:
+            self._no_ws_warn_at = now
+            LOG.warning("%s frame from the board dropped: no websocket to the server", what)
 
     async def ws_reader(self) -> None:
         while True:
@@ -485,6 +540,7 @@ class Relay:
                 await self.write_frame(T_CLOSE)
                 await self.drop_ws("ws recv ended")
                 continue
+            self.last_rx = time.monotonic()
             if isinstance(message, bytes):
                 await self.write_frame(T_BINARY, message)
             else:
@@ -498,10 +554,12 @@ class Relay:
                 continue
             # A board that still thinks it is linked never re-announces, and this
             # relay only dials after a hello - a deadlock until someone replugs.
-            # Tell it the link is gone; it unlinks and starts announcing again.
-            if (self.hello is None and self._hello_since is not None and not self._nudged
-                    and time.monotonic() - self._hello_since > STALE_LINK_NUDGE_S):
-                self._nudged = True
+            # Tell it the link is gone, and keep telling it: a single T_CLOSE can be
+            # lost and the board may ignore it (review M4).
+            if (self.hello is None and self._hello_since is not None
+                    and time.monotonic() - self._hello_since > STALE_LINK_NUDGE_S
+                    and time.monotonic() - self._last_nudge > STALE_LINK_NUDGE_EVERY_S):
+                self._last_nudge = time.monotonic()
                 LOG.info("no hello %.0f s after open: nudging a stale-linked board",
                          time.monotonic() - self._hello_since)
                 await self.write_frame(T_CLOSE)
@@ -511,12 +569,9 @@ class Relay:
                 await self.drop_ws("device silent")
                 await self.recover_serial("device silent")
                 continue
-            idle = time.monotonic() - max(self.last_rx, self.last_tx)
-            if idle > IDLE_TIMEOUT and self.ws:
-                LOG.warning("no traffic for %.0f s: dropping the link", idle)
-                await self.write_frame(T_CLOSE)
-                await self.drop_ws("idle timeout")
-            elif time.monotonic() - self.last_tx > PING_EVERY:
+            # Server-side liveness comes from the websocket library's ping/pong, not from
+            # this clock: the device's 10 s T_PING refreshed it, so it could never fire.
+            if time.monotonic() - self.last_tx > PING_EVERY:
                 await self.write_frame(T_PING)
 
     async def run(self) -> int:
@@ -530,9 +585,9 @@ class Relay:
                 await self.wait_before_reopen("waiting for the board", exc)
         self.reopen_attempts, self.reopen_since, self.port_missing_hinted = 0, None, False
         self.pnp_snapshot_taken = False
-        tasks = [asyncio.create_task(self.serial_reader(), name="serial"),
-                 asyncio.create_task(self.ws_reader(), name="ws"),
-                 asyncio.create_task(self.watchdog(), name="watchdog")]
+        factories = {"serial": self.serial_reader, "ws": self.ws_reader,
+                     "watchdog": self.watchdog}
+        pumps = {name: asyncio.create_task(fn(), name=name) for name, fn in factories.items()}
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
@@ -540,12 +595,33 @@ class Relay:
                 loop.add_signal_handler(sig, stop.set)
             except NotImplementedError:  # Windows: rely on KeyboardInterrupt
                 pass
+        stop_task = asyncio.create_task(stop.wait(), name="stop")
         try:
-            await stop.wait()
+            # Supervise the pumps: a task that dies used to leave its direction silently
+            # dead while the relay still looked alive (review M1/S2). Restart it.
+            while not stop.is_set():
+                done, _ = await asyncio.wait([*pumps.values(), stop_task],
+                                             return_when=asyncio.FIRST_COMPLETED)
+                if stop_task in done:
+                    break
+                for task in done:
+                    name = task.get_name()
+                    if task.cancelled():
+                        LOG.warning("pump %s was cancelled; restarting it", name)
+                    else:
+                        LOG.error("pump %s died: %r; restarting it", name, task.exception())
+                    pumps[name] = asyncio.create_task(factories[name](), name=name)
         except (KeyboardInterrupt, asyncio.CancelledError):
             pass
-        for task in tasks:
+        stop_task.cancel()
+        to_cancel = list(pumps.values())
+        if self._dial_task is not None:
+            to_cancel.append(self._dial_task)
+        for task in to_cancel:
             task.cancel()
+        # Wait for the pumps to leave before closing the port: a cancel landing inside
+        # to_thread(ser.write) otherwise races the close (review m3).
+        await asyncio.gather(*pumps.values(), return_exceptions=True)
         await self.drop_ws("relay stopping")
         if self.ser:
             self.ser.close()
@@ -604,7 +680,7 @@ def parse_args(argv=None):
     parser.add_argument("--port", help="serial device (default: find it by VID:PID)")
     parser.add_argument("--vid", type=lambda s: int(s, 0), default=0x303A)
     parser.add_argument("--pid", type=lambda s: int(s, 0), default=0x1001)
-    parser.add_argument("--target", default="ws://127.0.0.1:8765", help="plugin base URL")
+    parser.add_argument("--target", default="ws://127.0.0.1:8000", help="server base URL")
     parser.add_argument("--path", default=WS_PATH_DEFAULT, help="path to ask for when the device sends none")
     parser.add_argument("--device-id", help="device id to append as ?device-id= when the device hello has none")
     parser.add_argument("--sub", help="websocket subprotocol; default: only when the device asks for one")
@@ -623,7 +699,15 @@ def main(argv=None) -> int:
         return selftest()
     handlers = [logging.StreamHandler(sys.stdout)]
     if args.log_file:
-        handlers.append(logging.FileHandler(args.log_file, encoding="utf-8"))
+        # Create the parent dir here too: the start script races its own mkdir (review M5).
+        parent = os.path.dirname(os.path.abspath(args.log_file))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        # Rotate instead of growing one file forever (review m18/S10).
+        from logging.handlers import RotatingFileHandler
+
+        handlers.append(RotatingFileHandler(args.log_file, maxBytes=10 * 1024 * 1024,
+                                            backupCount=5, encoding="utf-8"))
     logging.basicConfig(level=getattr(logging, args.log_level), handlers=handlers,
                         format="%(asctime)s %(levelname)-7s %(message)s", datefmt="%H:%M:%S")
     reconfigure = getattr(sys.stdout, "reconfigure", None)  # not on every stream type

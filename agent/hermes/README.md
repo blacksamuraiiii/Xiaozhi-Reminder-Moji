@@ -32,7 +32,7 @@ Hermes 的三个工作事件实时镜像到小智提醒板（板子出表情脸 
          timeout: 30
    hooks_auto_accept: true   # 或删掉这行、首次触发时逐条批准
    ```
-3. **前提**：中台在线（项目根 `tools\start.bat` 双击即起）。`X-Notify-Key` 与板子地址由脚本运行时从中台 `main/xiaozhi-server/data/.config.yaml` 读取，无需手工配置；中台不在线时推送静默失败，不影响弹窗。
+3. **前提**：中台在线（项目根 `tools\start.bat` 双击即起）；`jq` 已安装（脚本开头检查，缺了会往 stderr 写一行并退出）。`X-Notify-Key` 由脚本运行时从中台 `main/xiaozhi-server/data/.config.yaml` 的 `server.auth_key` 读取（路径可用 `XIAOZHI_CONFIG` 覆盖）；板子地址**固定**为 `http://127.0.0.1:8003/api/notify`，不读配置。中台不在线时推送静默失败，不影响弹窗。
 
 ## 验证
 
@@ -41,6 +41,7 @@ Hermes 的三个工作事件实时镜像到小智提醒板（板子出表情脸 
 
 ## 说明
 
-- 调试尾巴：脚本每次触发把 payload 记到 `/tmp/hermes-hook-debug.log`（脚本内一行 echo，不需要可删）。
+- 调试尾巴默认关闭：设 `XIAOZHI_HOOK_DEBUG=1` 才会把每次 hook 的 payload 记到 `XIAOZHI_HOOK_DEBUG_LOG`（默认 `/tmp/hermes-hook-debug.log`）。
+- 推送带 `source: hermes-hook` 字段，只进中台日志，便于区分 Hermes / DSH 两路。
 - `pre_tool_call` 的 `matcher: terminal` 接线只为记录 payload 调试用，不驱动板子，可不接。
-- **目录约定**：`agent/<name>/` 按助手分家——后续接 DSH、workbuddy 时各建 `agent/dsh/`、`agent/workbuddy/` 存放对应接入件。
+- **目录约定**：`agent/<name>/` 按助手分家——DSH 已接入（`agent/DSH/`）；后续接 workbuddy 时建 `agent/workbuddy/` 存放对应接入件。

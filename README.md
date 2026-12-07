@@ -25,11 +25,13 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
 | 固件（xiaozhi-esp32 fork） | [xiaozhi-esp32-moji](https://github.com/blacksamuraiiii/xiaozhi-esp32-moji) | `feat/usb-serial` |
 | 服务端（xiaozhi-esp32-server fork） | [xiaozhi-esp32-moji-server](https://github.com/blacksamuraiiii/xiaozhi-esp32-moji-server) | `feat/notify-hub` |
 
-两个 fork 以 git submodule 锚定在本仓库；USB relay（`tools/usb_relay.py`）已收编进本仓库，源自 [hermes-gadget](https://github.com/blacksamuraiiii/hermes-gadget-movecall-moji) 项目并带上残链踢醒补丁，Windows 侧跑它的 Python 需要 `pyserial` + `websockets`（一个干净的 conda/venv 环境即可）。
+两个 fork 以 git submodule 锚定在本仓库；USB relay（`tools/usb_relay.py`）已收编进本仓库，源自 [hermes-gadget](https://github.com/blacksamuraiiii/hermes-gadget-movecall-moji) 项目并带上残链踢醒补丁。Windows 侧跑它的 Python 需要 `pyserial` + `websockets>=14`，版本见 `tools/requirements-relay.txt`（一个干净的 conda/venv 环境即可）。
 
 ## 快速开始
 
 1. **取全三份代码**：`git clone --recursive https://github.com/blacksamuraiiii/Xiaozhi-Reminder-Moji.git`
+   （子模块钉的是提交；要跟进 fork 分支最新提交，跑 `git submodule update --remote --merge` 或
+   `git -C xiaozhi-esp32-moji pull` 后再提交新的 gitlink。）
 2. **烧录固件**（WSL 编、Windows Edge Web Serial 烧）：
    ```bash
    export IDF_PYTHON_ENV_PATH=$HOME/.espressif/python_env/idf6.1_py3.11_env
@@ -46,7 +48,8 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
    或直接双击 `tools\start.bat`（bat 是双击入口，ps1 是实现——双击 ps1 默认只会打开记事本）。
    服务端密钥与 LLM key 写在其 `main/xiaozhi-server/data/.config.yaml`（本地文件，不入库）。
 4. **接 Hermes 提醒**：`~/.hermes/scripts/hook-notify.sh` 三个分支推 `/api/notify`；定时提醒 =
-   一次性 cron 任务、prompt 内嵌 curl（模板见 `notes/`）。
+   一次性 cron 任务、prompt 内嵌 curl（模板见 `notes/xiaozhi-reminder-plan-20261203.md` §14）。
+   DSH 侧同理：装 `agent/DSH/`（Host 插件，审批 / 提问 / 完成三事件推同一接口）。
 5. **日常**：`start.bat` / `stop.bat` / `restart.bat` 双击起停；`server-enable.bat` / `server-disable.bat`
    管登录自启（Startup 文件夹零提权，装好后每次开机自动拉链）。对 Hermes 说「N 分钟后提醒我 X」即建提醒。
 

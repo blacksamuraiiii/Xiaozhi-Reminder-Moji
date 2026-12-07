@@ -1,8 +1,8 @@
 [submodule "xiaozhi-esp32-moji"]
 	path = xiaozhi-esp32-moji
-	url = git@github.com:blacksamuraiiii/xiaozhi-esp32-moji.git
+	url = https://github.com/blacksamuraiiii/xiaozhi-esp32-moji.git
 	branch = feat/usb-serial
 [submodule "xiaozhi-esp32-moji-server"]
 	path = xiaozhi-esp32-moji-server
-	url = git@github.com:blacksamuraiiii/xiaozhi-esp32-moji-server.git
+	url = https://github.com/blacksamuraiiii/xiaozhi-esp32-moji-server.git
 	branch = feat/notify-hub

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Hermes hook 通知弹窗脚本（v0.4 — 子代理过滤）
+# Hermes hook 通知弹窗脚本（v0.7 — 三事件推小智提醒板）
 # 读取 stdin JSON 判断是否弹窗及弹窗内容
 #
 # 用法: hook-notify.sh        ← 不再传参数，脚本自判断
@@ -18,31 +18,61 @@
 # v0.6 (2026-12-07): 三事件同步推送小智提醒板（POST /api/notify）——
 #   审批→silly、提问→shocked、办完→excited；Windows 弹窗照旧，板子多一路渲染。
 #   脸映射沿用老项目 DSH-emoji 的定案（hermes-gadget notify.py REMINDER_LOOKS）。
+# v0.7 (2026-12-07): 评审修补——jq 前置检查、JSON 用 jq 构建、按字符截断（不再
+#   用 head -c 切坏中文）、调试行移到 EVENT 之后且默认关闭、key 路径可环境变量覆盖。
 
 STDIN=$(cat)
 
+# jq 是硬依赖；缺了它以前是全程静默 exit 0，Hermes 侧看不出任何异常。
+if ! command -v jq >/dev/null 2>&1; then
+    echo "hook-notify: jq 未安装，弹窗与板子推送均跳过" >&2
+    exit 0
+fi
+
+# 中台配置位置：默认本机部署路径，可用 XIAOZHI_CONFIG 覆盖（换目录/换机器时）。
+XIAOZHI_CONFIG=${XIAOZHI_CONFIG:-/mnt/c/Users/black_samurai/Documents/code/project/202612Xiaozhi-Reminder-Moji/xiaozhi-esp32-moji-server/main/xiaozhi-server/data/.config.yaml}
+
 # 小智提醒板推送：notify_board <emotion> <text>；中台不在线时静默失败
 notify_board() {
-    local EMOTION="$1" TEXT="$2" KEY
-    KEY=$(grep -oP 'auth_key: "\K[^"]+' \
-        "/mnt/c/Users/black_samurai/Documents/code/Project/202612Xiaozhi-Reminder-Moji/xiaozhi-esp32-moji-server/main/xiaozhi-server/data/.config.yaml" 2>/dev/null)
-    [ -z "$KEY" ] && return 0
+    local EMOTION="$1" TEXT="$2" KEY PAYLOAD
+    KEY=$(grep -oP 'auth_key: "\K[^"]+' "$XIAOZHI_CONFIG" 2>/dev/null)
+    if [ -z "$KEY" ]; then
+        # 以前这里静默返回，和中台不在线表现一样；至少留一行 stderr。
+        echo "hook-notify: 读不到 server.auth_key（$XIAOZHI_CONFIG），跳过板子推送" >&2
+        return 0
+    fi
+    # jq 构建 JSON：引号、换行、中文一次转义，不再靠字符串拼接。
+    PAYLOAD=$(jq -n --arg text "$TEXT" --arg emotion "$EMOTION" \
+        '{text:$text,emotion:$emotion,kind:"speak",source:"hermes-hook"}')
     curl -sS --max-time 2 -X POST http://127.0.0.1:8003/api/notify \
         -H "X-Notify-Key: $KEY" -H "Content-Type: application/json" \
-        -d "{\"text\":\"$TEXT\",\"emotion\":\"$EMOTION\",\"kind\":\"speak\",\"source\":\"hermes-hook\"}" \
-        >/dev/null 2>&1 || true
+        -d "$PAYLOAD" >/dev/null 2>&1 || true
 }
 
-# 临时调试：记录每次 hook 触发的原始 payload（验证 v0.4 后删除）
-echo "[$(date '+%F %T')] event=$EVENT payload=$(echo "$STDIN" | head -c 600)" >> /tmp/hermes-hook-debug.log
+# Windows 弹窗：msg 会被待审批命令里的引号/&/| 破掉引号，先压平并转义。
+popup() {
+    local text="${1//$'\n'/  }"
+    text="${text//\"/\'}"
+    text="${text//&/＋}"
+    text="${text//|/｜}"
+    text="${text//</＜}"
+    text="${text//>/＞}"
+    cmd.exe /c "msg * \"$text\"" 2>/dev/null
+}
 
-EVENT=$(echo "$STDIN" | jq -r '.hook_event_name // "unknown"')
+EVENT=$(jq -r '.hook_event_name // "unknown"' <<<"$STDIN")
+
+# 调试尾巴：默认关闭（以前每个 hook 都写 /tmp，无界增长且 event 字段恒空）。
+if [ -n "${XIAOZHI_HOOK_DEBUG:-}" ]; then
+    printf '[%s] event=%s payload=%s\n' "$(date '+%F %T')" "$EVENT" "${STDIN:0:600}" \
+        >> "${XIAOZHI_HOOK_DEBUG_LOG:-/tmp/hermes-hook-debug.log}"
+fi
 
 # v0.5: 开发板的会话与这台电脑无关。profile 侧与环境侧各判一次，两条路由都拦得住。
 case "${HERMES_HOME:-}" in
     */profiles/gadget*) exit 0 ;;
 esac
-PLATFORM_EARLY=$(echo "$STDIN" | jq -r '.extra.platform // ""')
+PLATFORM_EARLY=$(jq -r '.extra.platform // ""' <<<"$STDIN")
 [ "$PLATFORM_EARLY" = "gadget" ] && exit 0
 
 # WSL 兼容：避免当前目录是 UNC 路径时 cmd.exe 报错
@@ -51,16 +81,16 @@ cd /mnt/c/ 2>/dev/null || true
 case "$EVENT" in
     # ── 回答完成：只有真正产生最终回复时才弹窗 ──
     on_session_end)
-        COMPLETED=$(echo "$STDIN" | jq -r '.extra.completed // "false"')
+        COMPLETED=$(jq -r '.extra.completed // "false"' <<<"$STDIN")
         [ "$COMPLETED" != "true" ] && exit 0
         # v0.4 (2026-09-01): 子代理完成不弹窗，只主会话完成弹（delegate_task 子代理 platform=subagent）
-        PLATFORM=$(echo "$STDIN" | jq -r '.extra.platform // ""')
+        PLATFORM=$(jq -r '.extra.platform // ""' <<<"$STDIN")
         [ "$PLATFORM" = "subagent" ] && exit 0
         # v0.7 (2026-12-07): 后台 cron 任务不播报完成——每跑一次就喊「任务已完成」是噪音；
         # 提醒内容走各自的推送路径（cron job 的 prompt 自带 curl 推送）。
-        TASK_ID=$(echo "$STDIN" | jq -r '.extra.task_id // ""')
+        TASK_ID=$(jq -r '.extra.task_id // ""' <<<"$STDIN")
         case "$TASK_ID" in cron:*) exit 0 ;; esac
-        cmd.exe /c "msg * Hermes 回答完成" 2>/dev/null
+        popup "Hermes 回答完成"
         notify_board excited "Hermes 任务已完成"
         ;;
 
@@ -68,28 +98,28 @@ case "$EVENT" in
     pre_approval_request)
         # smart 模式决策前的观察者事件（surface=smart）不弹窗——该命令会被
         # 辅助 LLM 自动批准；只有真正需要人工审批（surface=cli/gateway）才弹。
-        SURFACE=$(echo "$STDIN" | jq -r '.extra.surface // ""')
+        SURFACE=$(jq -r '.extra.surface // ""' <<<"$STDIN")
         [ "$SURFACE" = "smart" ] && exit 0
-        # 命令/描述在 payload 的 extra 对象里（顶层只有 tool_name/args 等核心键）
-        CMD=$(echo "$STDIN" | jq -r '.extra.command // ""' | head -c 120)
-        DESC=$(echo "$STDIN" | jq -r '.extra.description // ""' | head -c 80)
+        # 命令/描述在 payload 的 extra 对象里（顶层只有 tool_name/args 等核心键）。
+        # 按字符截断（.[0:120]），head -c 会把中文切成非法 UTF-8。
+        CMD=$(jq -r '.extra.command // "" | .[0:120]' <<<"$STDIN")
+        DESC=$(jq -r '.extra.description // "" | .[0:80]' <<<"$STDIN")
         if [ -n "$CMD" ]; then
-            MESSAGE="Hermes 需要你授权审批
-${CMD}"
+            MESSAGE="Hermes 需要你授权审批 ${CMD}"
         elif [ -n "$DESC" ]; then
             MESSAGE="Hermes 需要你授权审批 (${DESC})"
         else
             MESSAGE="Hermes 需要你授权审批"
         fi
-        cmd.exe /c "msg * ${MESSAGE}" 2>/dev/null
+        popup "$MESSAGE"
         notify_board silly "Hermes 需要你授权"
         ;;
 
     # ── 工具调用预告：需要你做选择时才弹窗 ──
     pre_tool_call)
-        TOOL=$(echo "$STDIN" | jq -r '.tool_name // ""')
+        TOOL=$(jq -r '.tool_name // ""' <<<"$STDIN")
         if [ "$TOOL" = "clarify" ]; then
-            cmd.exe /c "msg * Hermes 需要你做选择" 2>/dev/null
+            popup "Hermes 需要你做选择"
             notify_board shocked "Hermes 需要你做出选择"
         fi
         ;;

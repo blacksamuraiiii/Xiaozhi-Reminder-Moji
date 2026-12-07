@@ -1,0 +1,4 @@
+# Windows-side relay dependencies (tools/usb_relay.py).
+# websockets 14+ is required: the relay uses websockets.asyncio.client and ws.state.
+pyserial>=3.5
+websockets>=14
