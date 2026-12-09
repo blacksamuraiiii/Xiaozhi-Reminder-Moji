@@ -42,3 +42,19 @@
 ## 五、运行环境备注
 
 审核期间实测曾覆盖并删除运行目录的 `data/.config.yaml`（含 auth_key、人设 prompt、智谱 api_key），运行中中台未重启、内存配置仍在；Hermes hook 靠该文件的 auth_key 推送，故提醒暂时失效。恢复方案：重建该文件（新人设 + 新 auth_key + api_key）后重启中台，属独立事项，另单处理。
+
+## 六、二轮改动（2026-12-09 下午）
+
+用户验收真机后追加三项，均已在 main：
+
+1. **通知拼接音频**（替代 9 条整句）：预生成 3 条动作 + 每 agent 一条名字（n+3），服务端首次命中用 ffmpeg 拼一条缓存到 `config/assets/combo_*.wav`。新增 `tools/gen-notify-audio.py`；面板「消息中台」改为 agents/actions 两张表，写 `notify_hub.fixed_notify`；旧 `fixed_notify_audio` 保留为回退。
+   实测：`POST /api/notify`「Hermes 任务已完成」→ 生成 `combo_effced364f81.wav`（148 KB，24 kHz 单声道 3.1 秒）并走本地缓存播报。
+2. **标签合并**：唤醒回复并入「提示词、唤醒回复与唤醒词」，6 → 5 个标签；字段与保存逻辑未动。无头 Edge 截图与 DOM 检查通过。
+3. **USB 重连按钮**：USB 页新增「重连 USB（重启 relay）」与「USB 链路复位（需管理员）」。后者移植 `tools/usb_hub_reset.ps1`（relay 停/起改指 moji-*.ps1），新增 `POST /api/usb-reset`。
+   未实测：复位会断开本机所有 USB 设备且需管理员，留待用户按需点击；接口失败时如实返回脚本输出与手动命令。
+
+附带修复：
+
+- `admin.py` 的 `_run_ps1` 在 WSL PATH 缺 interop 目录时找不到 powershell.exe（面板「保存并重启」失败）。改为 PATH → 常见绝对路径回退，手动命令给 Windows 路径。
+- 天气插件：`fetch_city_info` 的 GeoAPI 路径按 host 区分（`geoapi.qweather.com` 用 `/v2`，专属 host 用 `/geo/v2`）；用户新申请的和风 key 配在 `data/.config.yaml`（`api_host: devapi.qweather.com`），实测 geo/weather 均 200。
+
