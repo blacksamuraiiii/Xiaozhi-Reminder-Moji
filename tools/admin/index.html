@@ -1,0 +1,927 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小智配置中台</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #f4f5f7; color: #222; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 20px 16px 60px; }
+  .card { background: #fff; border: 1px solid #e3e5e8; border-radius: 10px; overflow: hidden; }
+  /* 顶栏：固定在所有标签之上，不随标签切换消失 */
+  .topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 14px 18px; border-bottom: 1px solid #e3e5e8; }
+  .topbar-left { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+  h1 { font-size: 19px; margin: 0; white-space: nowrap; }
+  .dirty { font-size: 12px; color: #b45309; background: #fef3c7; border: 1px solid #fcd34d; border-radius: 20px; padding: 2px 9px; white-space: nowrap; }
+  .dirty.hidden { display: none; }
+  .topbar-right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .topbar-hint { font-size: 12px; color: #888; }
+  /* 标签栏：顶栏下方、内容上方；当前标签主色下划线+加粗，未选中灰色 */
+  .tabbar { display: flex; gap: 2px; padding: 0 12px; border-bottom: 1px solid #e3e5e8; overflow-x: auto; }
+  .tab { appearance: none; background: none; border: none; border-bottom: 2px solid transparent; padding: 11px 13px 9px; font-size: 14px; color: #666; cursor: pointer; white-space: nowrap; }
+  .tab:hover { color: #222; }
+  .tab.active { color: #1a73e8; font-weight: 700; border-bottom-color: #1a73e8; }
+  /* 内容区 */
+  .panes { padding: 18px; }
+  .pane { display: none; }
+  .pane.active { display: block; }
+  h2 { font-size: 15px; margin: 0 0 4px; }
+  .sec-desc { font-size: 13px; color: #888; margin: 0 0 14px; }
+  .subhead { font-size: 13px; font-weight: 700; color: #444; margin: 18px 0 10px; padding-top: 14px; border-top: 1px dashed #e3e5e8; }
+  .subhead:first-of-type { border-top: none; padding-top: 0; margin-top: 0; }
+  .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 20px; }
+  .field { min-width: 0; }
+  .field.full { grid-column: 1 / -1; }
+  .model-row { display: flex; gap: 20px; grid-column: 1 / -1; }
+  .model-row .field { flex: 1; }
+  label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+  .hint { font-size: 12px; color: #888; margin-top: 3px; line-height: 1.5; }
+  input[type=text], input[type=password], input[type=number], select, textarea { width: 100%; padding: 8px 10px; font-size: 14px; border: 1px solid #ccc; border-radius: 6px; background: #fff; }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: #1a73e8; box-shadow: 0 0 0 2px rgba(26,115,232,.15); }
+  textarea { min-height: 90px; resize: vertical; font-family: inherit; }
+  textarea.tall { min-height: 180px; }
+  input[type=checkbox] { width: 16px; height: 16px; vertical-align: middle; }
+  .checkrow { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .checkrow label { margin: 0; font-weight: 400; }
+  .funcs { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+  .funcs label { font-weight: 400; font-size: 13px; }
+  .unit { color: #888; font-size: 12px; font-weight: 400; }
+  /* 固定话术表 */
+  table.audio { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.audio th, table.audio td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #eee; vertical-align: middle; }
+  table.audio th { color: #666; font-weight: 600; }
+  table.audio td.key { white-space: nowrap; color: #333; }
+  table.audio input[type=text] { padding: 6px 8px; font-size: 13px; }
+  .badge { display: inline-block; font-size: 12px; border-radius: 20px; padding: 2px 10px; }
+  .badge.ok { background: #e6f4ea; color: #137333; }
+  .badge.warn { background: #fef3c7; color: #92400e; }
+  /* 备份列表 */
+  .backup-item { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid #eee; font-size: 13px; }
+  .backup-item .name { font-family: ui-monospace, monospace; word-break: break-all; }
+  .backup-item .time { color: #888; white-space: nowrap; }
+  .backup-item button { margin-left: auto; flex: none; }
+  .empty { color: #888; font-size: 13px; padding: 8px 0; }
+  /* 按钮与消息 */
+  button { padding: 8px 14px; font-size: 14px; border-radius: 8px; border: 1px solid #ccc; background: #fff; cursor: pointer; }
+  button.primary { background: #1a73e8; color: #fff; border-color: #1a73e8; }
+  button.small { padding: 5px 10px; font-size: 13px; }
+  button:disabled { opacity: .5; cursor: default; }
+  #msg { padding: 10px 12px; border-radius: 8px; font-size: 13px; margin: 14px 18px 0; display: none; white-space: pre-wrap; word-break: break-word; line-height: 1.6; }
+  #msg.ok { display: block; background: #e6f4ea; color: #137333; }
+  #msg.err { display: block; background: #fce8e6; color: #a50e0e; }
+  #msg .msg-btns { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
+  #msg .msg-btns button { padding: 6px 12px; font-size: 13px; }
+  .hidden { display: none; }
+  .banner { padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 14px; background: #e8f0fe; color: #1a56db; }
+  .banner.warn { background: #fef3c7; color: #92400e; }
+  @media (max-width: 640px) {
+    .fields { grid-template-columns: 1fr; }
+    .model-row { flex-direction: column; }
+    .topbar-hint { display: none; }
+    table.audio td.key { white-space: normal; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <!-- 顶栏：标题 + 未保存指示 + 重启提示 + 重置/保存，固定在所有标签之上 -->
+    <div class="topbar">
+      <div class="topbar-left">
+        <h1>小智配置中台</h1>
+        <span id="dirty" class="dirty hidden">● 未保存更改</span>
+      </div>
+      <div class="topbar-right">
+        <span class="topbar-hint">改动保存后需重启生效，保存后按提示操作</span>
+        <button id="btnReset">重置</button>
+        <button id="btnSave" class="primary">保存</button>
+        <button id="btnSaveRestart">保存并重启</button>
+      </div>
+    </div>
+    <!-- 标签栏 -->
+    <div class="tabbar" id="tabbar">
+      <button class="tab active" data-tab="replies">唤醒回复</button>
+      <button class="tab" data-tab="relay">USB 连接</button>
+      <button class="tab" data-tab="notify">消息中台</button>
+      <button class="tab" data-tab="model">模型与工具</button>
+      <button class="tab" data-tab="prompt">提示词与唤醒词</button>
+      <button class="tab" data-tab="backups">备份</button>
+    </div>
+    <div id="msg"></div>
+    <div class="panes">
+
+      <!-- 1. 唤醒回复 -->
+      <div class="pane active" id="pane-replies">
+        <h2>唤醒回复</h2>
+        <p class="sec-desc">板子被唤醒时播哪一句，由服务端按最近 LLM / TTS 的健康状态选。保存后重启中台生效。</p>
+        <div class="fields">
+          <div class="field full">
+            <div class="checkrow"><input type="checkbox" id="rep_enable"><label for="rep_enable">启用健康感知唤醒回复</label></div>
+            <div class="hint">关掉则不播唤醒回复，唤醒词当作普通话语交给 LLM（不回到随机回复）。</div>
+          </div>
+          <div class="field">
+            <label for="rep_healthy">正常 healthy</label>
+            <input type="text" id="rep_healthy">
+            <div class="hint">LLM 和 TTS 都正常时播这一句。</div>
+          </div>
+          <div class="field">
+            <label for="rep_network">网络已断开 network_down</label>
+            <input type="text" id="rep_network">
+            <div class="hint">两边都连不上时播这一句（先判网络）。</div>
+          </div>
+          <div class="field">
+            <label for="rep_llm">LLM 不可用 llm_down</label>
+            <input type="text" id="rep_llm">
+            <div class="hint">最近 LLM 调用失败时播这一句。</div>
+          </div>
+          <div class="field">
+            <label for="rep_tts">TTS 不可用 tts_down</label>
+            <input type="text" id="rep_tts">
+            <div class="hint">最近 TTS 调用失败时播这一句。</div>
+          </div>
+          <div class="field full">
+            <div class="hint">四句都会预先生成缓存音频放 config/assets/，断网时直接播缓存，不现调 TTS。健康状态实时显示暂未接（中台需另写健康文件或接口，见 README 后续想法）。</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. USB 连接 -->
+      <div class="pane" id="pane-relay">
+        <h2>USB 连接</h2>
+        <p class="sec-desc">relay 启动参数，面板写进伞形仓库 tools/relay-config.json，moji-start.ps1 从它读参拼命令行。保存后重启 relay 生效。</p>
+        <div id="relayNote" class="banner warn" style="display:none"></div>
+        <div class="fields">
+          <div class="field">
+            <label for="relay_port">串口 port</label>
+            <input type="text" id="relay_port" placeholder="留空自动找">
+            <div class="hint">留空按 VID:PID 自动找板子；填了就用指定串口（如 COM3）。</div>
+          </div>
+          <div class="field">
+            <label for="relay_target">中台地址 target</label>
+            <input type="text" id="relay_target">
+            <div class="hint">relay 连的中台 WebSocket 地址，如 ws://127.0.0.1:8000。改了它要重启 relay；停 relay 时也按这个地址找进程。</div>
+          </div>
+          <div class="field">
+            <label for="relay_vid">VID</label>
+            <input type="text" id="relay_vid">
+            <div class="hint">十六进制，如 0x303A。板子的 USB 厂商 ID。</div>
+          </div>
+          <div class="field">
+            <label for="relay_pid">PID</label>
+            <input type="text" id="relay_pid">
+            <div class="hint">十六进制，如 0x1001。板子的 USB 产品 ID。</div>
+          </div>
+          <div class="field">
+            <label for="relay_path">路径 path</label>
+            <input type="text" id="relay_path">
+            <div class="hint">设备没报路径时 relay 替它问的路径，默认 /gadget。</div>
+          </div>
+          <div class="field">
+            <label for="relay_device_id">设备 ID device-id</label>
+            <input type="text" id="relay_device_id" placeholder="留空不传">
+            <div class="hint">留空不传；板子 hello 里没有 device-id 时 relay 替它补一个。</div>
+          </div>
+          <div class="field">
+            <label for="relay_sub">子协议 sub</label>
+            <input type="text" id="relay_sub" placeholder="留空不传">
+            <div class="hint">留空不传；只有板子要求子协议时才填。</div>
+          </div>
+          <div class="field">
+            <label for="relay_log_level">日志级别 log-level</label>
+            <select id="relay_log_level">
+              <option>DEBUG</option><option>INFO</option><option>WARNING</option><option>ERROR</option>
+            </select>
+            <div class="hint">DEBUG 最啰嗦，ERROR 最安静；默认 INFO。</div>
+          </div>
+          <div class="field full">
+            <label for="relay_log_file">日志文件 log-file</label>
+            <input type="text" id="relay_log_file" placeholder="留空用时间戳文件">
+            <div class="hint">留空则每次启动用时间戳文件（logs/relay-*.log）；填了就写到指定路径（Windows 绝对路径）。</div>
+          </div>
+          <div class="field full">
+            <div class="hint">改这里要重启 relay。注意：停/起脚本是整条链的，重启 relay 会连带重启中台。</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. 消息中台 -->
+      <div class="pane" id="pane-notify">
+        <h2>消息中台</h2>
+        <p class="sec-desc">/api/notify 的队列策略与固定话术。保存后重启中台生效。</p>
+        <div class="subhead">队列策略</div>
+        <div class="fields">
+          <div class="field">
+            <label for="notify_queue_depth">队列深度 queue_depth <span class="unit">（条，≥1）</span></label>
+            <input type="number" id="notify_queue_depth" min="1" step="1">
+            <div class="hint">排队上限，满了丢最旧。默认 64。</div>
+          </div>
+          <div class="field">
+            <label for="notify_item_ttl">排队 TTL item_ttl_seconds <span class="unit">（秒，≥1）</span></label>
+            <input type="number" id="notify_item_ttl" min="1" step="1">
+            <div class="hint">排队超过这么久就丢弃，过期不如不发。默认 120 秒。</div>
+          </div>
+          <div class="field">
+            <label for="notify_offline_retry_delay">离线重试间隔 offline_retry_delay <span class="unit">（秒，≥0）</span></label>
+            <input type="number" id="notify_offline_retry_delay" min="0" step="0.5">
+            <div class="hint">设备不在线时隔多久重排一次。默认 5 秒。</div>
+          </div>
+          <div class="field">
+            <label for="notify_max_attempts">离线重试次数 max_attempts <span class="unit">（次，0~10）</span></label>
+            <input type="number" id="notify_max_attempts" min="0" max="10" step="1">
+            <div class="hint">离线最多重试几次，耗尽就丢弃。默认 2 次（0 表示不重试）。</div>
+          </div>
+          <div class="field">
+            <label for="notify_idle_wait">忙时最多等 idle_wait_seconds <span class="unit">（秒，≥0）</span></label>
+            <input type="number" id="notify_idle_wait" min="0" step="1">
+            <div class="hint">设备正忙时，通知最多等多久才放弃。默认 60 秒。</div>
+          </div>
+          <div class="field">
+            <label for="notify_speak_timeout">单条说话超时 speak_timeout_seconds <span class="unit">（秒，≥1）</span></label>
+            <input type="number" id="notify_speak_timeout" min="1" step="1">
+            <div class="hint">一条提醒说这么久还没说完就强制复位。默认 120 秒。</div>
+          </div>
+        </div>
+        <div class="subhead">固定话术音频映射</div>
+        <div class="hint" style="margin-bottom:8px">文本键只读——必须与 hook 发来的文本逐字一致，改了就对不上；只改 wav 路径。路径是中台里的相对路径（config/assets/*.wav）。</div>
+        <table class="audio">
+          <thead><tr><th>固定文本（只读）</th><th>音频文件路径（可改）</th></tr></thead>
+          <tbody id="audioRows"></tbody>
+        </table>
+        <div class="subhead">鉴权状态</div>
+        <div class="fields">
+          <div class="field full">
+            <span id="authBadge" class="badge warn">未配置</span>
+            <div class="hint">/api/notify 用 server.auth_key（X-Notify-Key）鉴权；这里只显示状态，不显示 key 的值。未配置时 hook 推送会 503，请在 data/.config.yaml 里固定 server.auth_key（面板不提供改 key 的入口）。</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. 模型与工具 -->
+      <div class="pane" id="pane-model">
+        <h2>模型与工具</h2>
+        <p class="sec-desc">模型选择与提供方配置、工具开关。保存后重启中台生效。</p>
+        <div class="subhead">模型选择 selected_module</div>
+        <div class="fields">
+          <div class="model-row">
+            <div class="field"><label for="sel-VAD">语音活动检测 VAD</label><select id="sel-VAD"></select><div class="hint">检测人有没有在说话。</div></div>
+            <div class="field"><label for="sel-ASR">语音识别 ASR</label><select id="sel-ASR"></select><div class="hint">把语音转成文字。FunASR 是本地模型，不联网也能转。</div></div>
+          </div>
+          <div class="model-row">
+            <div class="field"><label for="sel-LLM">大模型 LLM</label><select id="sel-LLM"></select><div class="hint">负责思考和回话。当前只支持在下面改 ChatGLMLLM 这一家。</div></div>
+            <div class="field"><label for="sel-VLLM">视觉大模型 VLLM</label><select id="sel-VLLM"></select><div class="hint">看图说话用的模型。</div></div>
+          </div>
+          <div class="model-row">
+            <div class="field"><label for="sel-TTS">语音合成 TTS</label><select id="sel-TTS"></select><div class="hint">把文字读出来。当前只支持在下面改 EdgeTTS 这一家。</div></div>
+            <div class="field"><label for="sel-Memory">记忆 Memory</label><select id="sel-Memory"></select><div class="hint">nomem 不记；mem_local_short 只记本轮附近的短记忆，不上传。</div></div>
+          </div>
+          <div class="model-row">
+            <div class="field"><label for="sel-Intent">意图识别 Intent</label><select id="sel-Intent"></select><div class="hint">function_call 靠 LLM 的工具调用做意图；nointent 就是关掉意图识别。</div></div>
+            <div class="field"></div>
+          </div>
+        </div>
+        <div id="sec-llm">
+          <div class="subhead">LLM 配置（ChatGLMLLM）</div>
+          <div class="fields">
+            <div class="field"><label for="llm_model">模型名 model_name</label><input type="text" id="llm_model"><div class="hint">例如 glm-4-flash（免费）。</div></div>
+            <div class="field"><label for="llm_url">接口地址 url</label><input type="text" id="llm_url"><div class="hint">智谱 OpenAI 兼容地址，一般不用改。</div></div>
+            <div class="field full"><label for="llm_key">API Key api_key</label><input type="password" id="llm_key" autocomplete="off"><div class="hint">已打码显示；不改就留着原样，改了才会被保存。真实 key 不会经接口返回。</div></div>
+          </div>
+        </div>
+        <div id="sec-tts">
+          <div class="subhead">TTS 配置（EdgeTTS）</div>
+          <div class="fields">
+            <div class="field"><label for="tts_voice">音色 voice</label><input type="text" id="tts_voice"><div class="hint">例如 zh-CN-XiaoxiaoNeural（晓晓）。</div></div>
+            <div class="field"></div>
+          </div>
+        </div>
+        <div id="sec-asr">
+          <div class="subhead">ASR 配置（FunASR）</div>
+          <div class="fields">
+            <div class="field"><label for="asr_dir">模型目录 model_dir</label><input type="text" id="asr_dir"><div class="hint">本地模型所在目录，例如 models/SenseVoiceSmall。</div></div>
+            <div class="field"><label for="asr_lang">识别语种 language</label><input type="text" id="asr_lang"><div class="hint">auto 自动检测；只认中文可填 zh。</div></div>
+          </div>
+        </div>
+        <div id="sec-memory">
+          <div class="subhead">记忆配置（mem_local_short）</div>
+          <div class="fields">
+            <div class="field">
+              <label for="mem_llm">mem_local_short 用的 LLM</label>
+              <select id="mem_llm"></select>
+              <div class="hint">短记忆用哪个 LLM 做总结；留空就用主 LLM。只在 Memory 选 mem_local_short 时有效。</div>
+            </div>
+            <div class="field"></div>
+          </div>
+        </div>
+        <div class="subhead">工具 Tools（Intent.function_call.functions）</div>
+        <div class="funcs" id="funcs"></div>
+        <div class="hint">勾上的工具 LLM 才能调用；候选就是配置文件里已有的那几个，不新增。</div>
+      </div>
+
+      <!-- 5. 提示词与唤醒词 -->
+      <div class="pane" id="pane-prompt">
+        <h2>提示词与唤醒词</h2>
+        <p class="sec-desc">系统提示词与唤醒词。保存后重启中台生效。</p>
+        <div class="subhead">系统提示词</div>
+        <div class="fields">
+          <div class="field full">
+            <label for="prompt">系统提示词 prompt</label>
+            <textarea id="prompt" class="tall"></textarea>
+            <div class="hint">板子的人设和说话风格，改完重启生效。</div>
+          </div>
+          <div class="field full">
+            <label for="system_error_response">系统错误回复 system_error_response</label>
+            <input type="text" id="system_error_response">
+            <div class="hint">LLM 出错时板子说的一句话。</div>
+          </div>
+          <div class="field">
+            <div class="checkrow"><input type="checkbox" id="end_enable"><label for="end_enable">开启结束语 end_prompt.enable</label></div>
+            <div class="hint">对话结束时按下面的结束语收尾。</div>
+          </div>
+          <div class="field full">
+            <label for="end_prompt">结束语 end_prompt.prompt</label>
+            <textarea id="end_prompt"></textarea>
+          </div>
+        </div>
+        <div class="subhead">唤醒词</div>
+        <div class="fields">
+          <div class="field">
+            <div class="checkrow"><input type="checkbox" id="wakeup_cache"><label for="wakeup_cache">开启唤醒回复缓存 enable_wakeup_words_response_cache</label></div>
+            <div class="hint">关掉则唤醒后不播回复，直接进聆听。</div>
+          </div>
+          <div class="field full">
+            <label for="wakeup_words">唤醒词 wakeup_words（每行一个）</label>
+            <textarea id="wakeup_words"></textarea>
+            <div class="hint">板子听到其中任何一个就唤醒，例如“你好小智”。</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 6. 备份 -->
+      <div class="pane" id="pane-backups">
+        <h2>备份</h2>
+        <p class="sec-desc">覆盖文件（data/.config.admin.yaml）的备份：每次保存前自动备份旧文件。恢复后请重启中台。</p>
+        <div id="backupList"></div>
+        <div class="hint">恢复会把备份写回当前配置，写前先备份当前文件，所以恢复本身也可撤销。恢复只影响中台配置，不影响 USB 连接（relay 配置不进备份）。</div>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const ALLOWED = {};   // 下拉候选，后端 GET /api/config 一并返回
+let maskedApiKey = "";
+let apiKeyTouched = false;
+let loaded = null;        // GET /api/config 的原始返回（saved 快照）
+let savedRelay = null;    // GET /api/relay-config 的 config（saved 快照）
+let savedAudio = {};      // 固定话术音频映射的 saved 快照（文本 -> wav 路径）
+let audioKeys = [];       // 固定话术的文本键（顺序固定，面板不改键）
+
+// ---------- 字段注册：DOM id -> 保存 payload 路径、类型、重启对象 ----------
+// section 决定保存后提示重启谁：relay = 重启 relay，hub = 重启中台。
+const HUB_FIELDS = [
+  { id: "rep_enable", path: ["wakeup_replies", "enable"], type: "checkbox", section: "hub" },
+  { id: "rep_healthy", path: ["wakeup_replies", "healthy"], type: "text", section: "hub" },
+  { id: "rep_network", path: ["wakeup_replies", "network_down"], type: "text", section: "hub" },
+  { id: "rep_llm", path: ["wakeup_replies", "llm_down"], type: "text", section: "hub" },
+  { id: "rep_tts", path: ["wakeup_replies", "tts_down"], type: "text", section: "hub" },
+  { id: "prompt", path: ["prompt"], type: "textarea", section: "hub" },
+  { id: "system_error_response", path: ["system_error_response"], type: "text", section: "hub" },
+  { id: "end_enable", path: ["end_prompt", "enable"], type: "checkbox", section: "hub" },
+  { id: "end_prompt", path: ["end_prompt", "prompt"], type: "textarea", section: "hub" },
+  { id: "sel-VAD", path: ["selected_module", "VAD"], type: "select", section: "hub" },
+  { id: "sel-ASR", path: ["selected_module", "ASR"], type: "select", section: "hub" },
+  { id: "sel-LLM", path: ["selected_module", "LLM"], type: "select", section: "hub" },
+  { id: "sel-VLLM", path: ["selected_module", "VLLM"], type: "select", section: "hub" },
+  { id: "sel-TTS", path: ["selected_module", "TTS"], type: "select", section: "hub" },
+  { id: "sel-Memory", path: ["selected_module", "Memory"], type: "select", section: "hub" },
+  { id: "sel-Intent", path: ["selected_module", "Intent"], type: "select", section: "hub" },
+  { id: "llm_model", path: ["llm", "model_name"], type: "text", section: "hub" },
+  { id: "llm_url", path: ["llm", "url"], type: "text", section: "hub" },
+  { id: "llm_key", path: ["llm", "api_key"], type: "password", section: "hub" },
+  { id: "tts_voice", path: ["tts", "voice"], type: "text", section: "hub" },
+  { id: "asr_dir", path: ["asr", "model_dir"], type: "text", section: "hub" },
+  { id: "asr_lang", path: ["asr", "language"], type: "text", section: "hub" },
+  { id: "mem_llm", path: ["memory", "mem_local_short_llm"], type: "select", section: "hub" },
+  { id: "wakeup_cache", path: ["wakeup", "enable_cache"], type: "checkbox", section: "hub" },
+  { id: "wakeup_words", path: ["wakeup", "wakeup_words"], type: "list", section: "hub" },
+  { id: "notify_queue_depth", path: ["notify_hub", "queue_depth"], type: "number", section: "hub" },
+  { id: "notify_item_ttl", path: ["notify_hub", "item_ttl_seconds"], type: "number", section: "hub" },
+  { id: "notify_offline_retry_delay", path: ["notify_hub", "offline_retry_delay"], type: "number", section: "hub" },
+  { id: "notify_max_attempts", path: ["notify_hub", "max_attempts"], type: "number", section: "hub" },
+  { id: "notify_idle_wait", path: ["notify_hub", "idle_wait_seconds"], type: "number", section: "hub" },
+  { id: "notify_speak_timeout", path: ["notify_hub", "speak_timeout_seconds"], type: "number", section: "hub" },
+];
+const RELAY_FIELDS = [
+  { id: "relay_port", key: "port" },
+  { id: "relay_vid", key: "vid" },
+  { id: "relay_pid", key: "pid" },
+  { id: "relay_target", key: "target" },
+  { id: "relay_path", key: "path" },
+  { id: "relay_device_id", key: "device_id" },
+  { id: "relay_sub", key: "sub" },
+  { id: "relay_log_level", key: "log_level" },
+  { id: "relay_log_file", key: "log_file" },
+];
+
+// ---------- 通用小工具 ----------
+function getPath(obj, path) {
+  let cur = obj;
+  for (const k of path) {
+    if (cur == null || typeof cur !== "object") return undefined;
+    cur = cur[k];
+  }
+  return cur;
+}
+function setPath(obj, path, value) {
+  let cur = obj;
+  for (let i = 0; i < path.length - 1; i++) {
+    if (cur[path[i]] == null || typeof cur[path[i]] !== "object") cur[path[i]] = {};
+    cur = cur[path[i]];
+  }
+  cur[path[path.length - 1]] = value;
+}
+function sameValue(a, b) {
+  if (Array.isArray(a) || Array.isArray(b)) return JSON.stringify(a || []) === JSON.stringify(b || []);
+  return a === b;
+}
+function readFieldValue(f) {
+  const el = $(f.id);
+  if (f.type === "checkbox") return el.checked;
+  if (f.type === "number") {
+    if (el.value === "") return null;
+    const n = Number(el.value);
+    return Number.isFinite(n) ? n : NaN;
+  }
+  if (f.type === "list") return el.value.split("\n").map(s => s.trim()).filter(Boolean);
+  if (f.type === "password") return el.value;  // api_key 特殊处理见 collectChangedHub
+  return el.value;
+}
+function setFieldValue(f, value) {
+  const el = $(f.id);
+  if (f.type === "checkbox") { el.checked = !!value; return; }
+  if (f.type === "number") { el.value = (value === undefined || value === null) ? "" : String(value); return; }
+  if (f.type === "list") { el.value = (value || []).join("\n"); return; }
+  if (f.type === "password") { el.value = maskedApiKey; return; }
+  el.value = (value === undefined || value === null) ? "" : String(value);
+}
+function showMsg(text, ok, btns) {
+  const m = $("msg");
+  m.textContent = "";
+  m.className = ok ? "ok" : "err";
+  m.appendChild(document.createTextNode(text));
+  if (btns && btns.length) {
+    const row = document.createElement("div");
+    row.className = "msg-btns";
+    btns.forEach(b => {
+      const btn = document.createElement("button");
+      btn.textContent = b.label;
+      btn.addEventListener("click", b.onClick);
+      row.appendChild(btn);
+    });
+    m.appendChild(row);
+  }
+}
+function hideMsg() { const m = $("msg"); m.className = ""; m.textContent = ""; }
+
+// ---------- 标签切换（只切换显示，不动表单状态，切签不丢改动） ----------
+$("tabbar").addEventListener("click", e => {
+  const btn = e.target.closest(".tab");
+  if (!btn) return;
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b === btn));
+  document.querySelectorAll(".pane").forEach(p => p.classList.toggle("active", p.id === "pane-" + btn.dataset.tab));
+});
+
+// ---------- 加载 ----------
+function fillSelect(id, options, value) {
+  const sel = $(id);
+  sel.innerHTML = "";
+  options.forEach(v => {
+    const o = document.createElement("option");
+    o.value = v; o.textContent = v;
+    if (v === value) o.selected = true;
+    sel.appendChild(o);
+  });
+  // 当前值不在候选里（例如老配置用了已删的提供方），也保留显示，免得保存时丢掉
+  if (value && !options.includes(value)) {
+    const o = document.createElement("option");
+    o.value = value; o.textContent = value + "（当前值，不在候选里）";
+    o.selected = true;
+    sel.appendChild(o);
+  }
+}
+function refreshConditional() {
+  const llm = $("sel-LLM").value, tts = $("sel-TTS").value,
+        asr = $("sel-ASR").value, mem = $("sel-Memory").value;
+  $("sec-llm").classList.toggle("hidden", llm !== "ChatGLMLLM");
+  $("sec-tts").classList.toggle("hidden", tts !== "EdgeTTS");
+  $("sec-asr").classList.toggle("hidden", asr !== "FunASR");
+  $("sec-memory").classList.toggle("hidden", mem !== "mem_local_short");
+}
+function renderAudioRows(audio) {
+  const tbody = $("audioRows");
+  tbody.innerHTML = "";
+  audioKeys = Object.keys(audio || {});
+  audioKeys.forEach(key => {
+    const tr = document.createElement("tr");
+    const tdKey = document.createElement("td");
+    tdKey.className = "key";
+    tdKey.textContent = key;
+    const tdPath = document.createElement("td");
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = audio[key] || "";
+    input.dataset.audioKey = key;
+    input.addEventListener("input", updateDirty);
+    tdPath.appendChild(input);
+    tr.appendChild(tdKey);
+    tr.appendChild(tdPath);
+    tbody.appendChild(tr);
+  });
+}
+function renderFuncs() {
+  const funcsBox = $("funcs");
+  funcsBox.innerHTML = "";
+  const saved = (loaded && loaded.config && loaded.config.tools && loaded.config.tools.functions) || [];
+  (ALLOWED.functions || []).forEach(fn => {
+    const lab = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox"; cb.value = fn; cb.checked = saved.includes(fn);
+    cb.addEventListener("change", updateDirty);
+    lab.appendChild(cb);
+    lab.appendChild(document.createTextNode(" " + fn));
+    funcsBox.appendChild(lab);
+  });
+}
+function renderBackups(backups) {
+  const box = $("backupList");
+  box.innerHTML = "";
+  if (!backups || !backups.length) {
+    const div = document.createElement("div");
+    div.className = "empty";
+    div.textContent = "暂无备份。";
+    box.appendChild(div);
+    return;
+  }
+  backups.forEach(b => {
+    const row = document.createElement("div");
+    row.className = "backup-item";
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = b.file;
+    const time = document.createElement("span");
+    time.className = "time";
+    time.textContent = b.mtime;
+    const btn = document.createElement("button");
+    btn.className = "small";
+    btn.textContent = "恢复";
+    btn.addEventListener("click", () => restoreBackup(b.file));
+    row.appendChild(name);
+    row.appendChild(time);
+    row.appendChild(btn);
+    box.appendChild(row);
+  });
+}
+async function loadBackups() {
+  try {
+    const res = await fetch("/api/backups");
+    const data = await res.json();
+    if (data.ok) renderBackups(data.backups);
+  } catch (e) { /* 备份列表加载失败不阻塞主流程 */ }
+}
+async function load() {
+  let res;
+  try {
+    res = await fetch("/api/config");
+  } catch (e) {
+    showMsg("加载失败：连不上配置服务（" + e.message + "），请确认 admin.py 已启动。", false);
+    return;
+  }
+  let data;
+  try { data = await res.json(); } catch (e) {
+    showMsg("加载失败：服务端返回的不是 JSON。", false);
+    return;
+  }
+  if (!data.ok) {
+    showMsg("加载失败：" + (data.error || "未知错误"), false);
+    return;
+  }
+  loaded = data;
+  Object.assign(ALLOWED, data.allowed || {});
+  const c = data.config;
+  // relay 配置
+  try {
+    const rres = await fetch("/api/relay-config");
+    const rdata = await rres.json();
+    if (rdata.ok) {
+      savedRelay = rdata.config || {};
+      RELAY_FIELDS.forEach(f => { $(f.id).value = savedRelay[f.key] || ""; });
+      const rn = $("relayNote");
+      if (!rdata.has_file) {
+        rn.style.display = "block";
+        rn.textContent = "还没有 relay 配置文件（" + rdata.relay_config_path + "），下面显示的是内置默认值；保存后才会生成。";
+      } else {
+        rn.style.display = "none";
+      }
+    }
+  } catch (e) { /* relay 加载失败不阻塞主流程，保存时会报 */ }
+  // 中台字段：按 saved 快照填表
+  HUB_FIELDS.forEach(f => {
+    if (f.id === "llm_key") { maskedApiKey = c.llm.api_key_masked || ""; apiKeyTouched = false; }
+    setFieldValue(f, getPath(c, f.path));
+  });
+  ["VAD","ASR","LLM","VLLM","TTS","Memory","Intent"].forEach(k => {
+    fillSelect("sel-" + k, (ALLOWED.selected_module || {})[k] || [], c.selected_module[k] || "");
+  });
+  fillSelect("mem_llm", (ALLOWED.selected_module || {}).LLM || [], c.memory.mem_local_short_llm || "");
+  savedAudio = Object.assign({}, c.fixed_notify_audio || {});
+  renderAudioRows(savedAudio);
+  renderFuncs();
+  const badge = $("authBadge");
+  if (c.notify_auth_configured) {
+    badge.textContent = "已配置";
+    badge.className = "badge ok";
+  } else {
+    badge.textContent = "未配置";
+    badge.className = "badge warn";
+  }
+  refreshConditional();
+  updateDirty();
+  hideMsg();
+  loadBackups();
+}
+
+// ---------- 脏跟踪：只提交改动过的键 ----------
+function collectChangedHub() {
+  const payload = {};
+  let changed = false;
+  const c = loaded.config;
+  HUB_FIELDS.forEach(f => {
+    if (f.id === "llm_key") {
+      // api_key 只有用户改过（值不再等于打码占位）且非空时才提交；否则不覆盖原值
+      const v = $("llm_key").value;
+      if (apiKeyTouched && v && v !== maskedApiKey) {
+        setPath(payload, ["llm", "api_key"], v);
+        changed = true;
+      }
+      return;
+    }
+    const cur = readFieldValue(f);
+    const saved = getPath(c, f.path);
+    const savedNorm = (f.type === "number") ? (saved === undefined || saved === null ? null : Number(saved)) : saved;
+    if (!sameValue(cur, savedNorm)) {
+      // number 输入为空/非法时不进 payload，但算改动（让保存走到校验并报错）
+      if (f.type === "number" && (cur === null || (typeof cur === "number" && Number.isNaN(cur)))) {
+        changed = true;
+        return;
+      }
+      setPath(payload, f.path, cur);
+      changed = true;
+    }
+  });
+  // 工具复选框（数组比较）
+  const funcs = Array.from(document.querySelectorAll("#funcs input:checked")).map(cb => cb.value);
+  const savedFuncs = (c.tools && c.tools.functions) || [];
+  if (JSON.stringify(funcs.slice().sort()) !== JSON.stringify(savedFuncs.slice().sort())) {
+    setPath(payload, ["tools", "functions"], funcs);
+    changed = true;
+  }
+  // 固定话术音频映射（只提交改了路径的那几条）
+  const audioChanged = {};
+  let audioHasChange = false;
+  document.querySelectorAll("#audioRows input").forEach(input => {
+    const key = input.dataset.audioKey;
+    if (input.value !== (savedAudio[key] || "")) {
+      audioChanged[key] = input.value;
+      audioHasChange = true;
+    }
+  });
+  if (audioHasChange) {
+    setPath(payload, ["notify_hub", "fixed_notify_audio"], audioChanged);
+    changed = true;
+  }
+  return { payload, changed };
+}
+function collectChangedRelay() {
+  const payload = {};
+  let changed = false;
+  RELAY_FIELDS.forEach(f => {
+    const cur = $(f.id).value;
+    const saved = (savedRelay && savedRelay[f.key]) || "";
+    if (cur !== saved) {
+      payload[f.key] = cur;
+      changed = true;
+    }
+  });
+  return { payload, changed };
+}
+function updateDirty() {
+  if (!loaded) return;
+  const hub = collectChangedHub();
+  const relay = collectChangedRelay();
+  $("dirty").classList.toggle("hidden", !(hub.changed || relay.changed));
+  refreshConditional();
+}
+function validateClient(hubPayload, relayPayload) {
+  // 数字范围（与服务端校验一致；非法值直接拦截，不写文件）
+  const hub = hubPayload.notify_hub || {};
+  if ("queue_depth" in hub && (!Number.isInteger(hub.queue_depth) || hub.queue_depth < 1)) return "队列深度 queue_depth 必须是 ≥1 的整数";
+  if ("item_ttl_seconds" in hub && (!Number.isInteger(hub.item_ttl_seconds) || hub.item_ttl_seconds < 1)) return "排队 TTL item_ttl_seconds 必须是 ≥1 的整数（秒）";
+  if ("offline_retry_delay" in hub && (typeof hub.offline_retry_delay !== "number" || hub.offline_retry_delay < 0)) return "离线重试间隔 offline_retry_delay 必须是 ≥0 的数字（秒）";
+  if ("max_attempts" in hub && (!Number.isInteger(hub.max_attempts) || hub.max_attempts < 0 || hub.max_attempts > 10)) return "离线重试次数 max_attempts 必须是 0~10 的整数（次）";
+  if ("idle_wait_seconds" in hub && (!Number.isInteger(hub.idle_wait_seconds) || hub.idle_wait_seconds < 0)) return "忙时最多等 idle_wait_seconds 必须是 ≥0 的整数（秒）";
+  if ("speak_timeout_seconds" in hub && (!Number.isInteger(hub.speak_timeout_seconds) || hub.speak_timeout_seconds < 1)) return "单条说话超时 speak_timeout_seconds 必须是 ≥1 的整数（秒）";
+  // 数字输入框为空（用户清空了）：读出来是 null，上面 collect 已跳过；这里单独提示
+  const numIds = ["notify_queue_depth","notify_item_ttl","notify_offline_retry_delay","notify_max_attempts","notify_idle_wait","notify_speak_timeout"];
+  for (const id of numIds) {
+    const el = $(id);
+    if (el.value === "") return "数字字段不能为空（" + id + "）";
+    if (Number.isNaN(Number(el.value))) return "数字字段必须是数字（" + id + "）";
+  }
+  // 唤醒回复启用时四句不能为空
+  const wr = hubPayload.wakeup_replies || {};
+  if (wr.enable !== false) {
+    for (const k of ["healthy","network_down","llm_down","tts_down"]) {
+      if (k in wr && !String(wr[k]).trim()) return "唤醒回复 " + k + " 启用时不能为空";
+    }
+  }
+  // relay
+  if ("target" in relayPayload) {
+    const t = relayPayload.target.trim();
+    if (!t) return "relay.target 不能为空";
+    if (!t.startsWith("ws://") && !t.startsWith("wss://")) return "relay.target 必须是 ws:// 或 wss:// 开头的地址";
+    if (/[*?[]/.test(t)) return "relay.target 不能含通配符 * ? [";
+  }
+  if ("path" in relayPayload && !relayPayload.path.trim().startsWith("/")) return "relay.path 必须以 / 开头（如 /gadget）";
+  for (const k of ["vid","pid"]) {
+    if (k in relayPayload) {
+      const v = relayPayload[k].trim();
+      if (v) {
+        const n = Number(v);
+        if (!Number.isInteger(n) || n < 0) {
+          // Number("0x303A") 能解析十六进制；再兜底用 parseInt(v, 0)
+          if (Number.isNaN(parseInt(v, 0))) return "relay." + k + " 必须是十六进制（如 0x303A）或十进制数字";
+        }
+      }
+    }
+  }
+  if ("log_level" in relayPayload && !["DEBUG","INFO","WARNING","ERROR"].includes(relayPayload.log_level)) return "relay.log_level 必须是 DEBUG/INFO/WARNING/ERROR 之一";
+  // LLM url 像 URL
+  if (hubPayload.llm && hubPayload.llm.url !== undefined) {
+    const u = String(hubPayload.llm.url).trim();
+    if (u && !u.startsWith("http://") && !u.startsWith("https://")) return "llm.url 必须是 http:// 或 https:// 开头的地址";
+  }
+  return null;
+}
+async function postJson(url, obj) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(obj === undefined ? {} : obj),
+  });
+  return res.json();
+}
+async function restartHub() {
+  const r = await postJson("/api/restart");
+  if (r.restarted) return { ok: true, text: "中台已重启。" + (r.message || "") };
+  return { ok: false, text: "中台重启未自动完成：" + (r.message || "") + (r.manual_command ? "\n请手动执行：\n" + r.manual_command : "") };
+}
+async function restartRelay() {
+  const r = await postJson("/api/restart-relay");
+  if (r.restarted) return { ok: true, text: "relay 已重启（连带重启了中台）。" + (r.message || "") };
+  return { ok: false, text: "relay 重启未自动完成：" + (r.message || "") + (r.manual_command ? "\n请手动执行：\n" + r.manual_command : "") };
+}
+function setBusy(busy) {
+  ["btnSave","btnSaveRestart","btnReset"].forEach(id => { $(id).disabled = busy; });
+  if (busy) { $("btnSave").textContent = "保存中…"; }
+  else { $("btnSave").textContent = "保存"; }
+}
+async function save(restart) {
+  const hub = collectChangedHub();
+  const relay = collectChangedRelay();
+  if (!hub.changed && !relay.changed) {
+    showMsg("没有改动，不用保存。", true);
+    return;
+  }
+  const err = validateClient(hub.payload, relay.payload);
+  if (err) {
+    showMsg("保存前校验没过：" + err + "（未写文件）", false);
+    return;
+  }
+  setBusy(true);
+  try {
+    const lines = [];
+    let hubSaved = false, relaySaved = false;
+    if (hub.changed) {
+      const data = await postJson("/api/config", hub.payload);
+      if (!data.ok) {
+        showMsg("保存失败（中台配置）：" + (data.error || "未知错误") + "（未写文件）", false);
+        return;
+      }
+      hubSaved = true;
+      lines.push("中台配置已保存" + (data.backup ? "（旧文件已备份为 " + data.backup + "）" : ""));
+    }
+    if (relay.changed) {
+      const data = await postJson("/api/relay-config", relay.payload);
+      if (!data.ok) {
+        showMsg("保存失败（USB 连接）：" + (data.error || "未知错误") + "（未写文件）" +
+          (hubSaved ? "\n注意：中台配置已保存，USB 连接没保存。" : ""), false);
+        return;
+      }
+      relaySaved = true;
+      lines.push("USB 连接已保存（tools/relay-config.json）");
+    }
+    // 保存成功：重新加载，刷新 saved 快照、清掉“未保存”指示
+    await load();
+    await loadBackups();
+    const needRelay = relaySaved, needHub = hubSaved;
+    let tip = "";
+    if (needRelay && needHub) tip = "请重启 relay 与中台（重启任意一个都会整条链重启，一次就够）。";
+    else if (needRelay) tip = "请重启 relay（会连带重启中台）。";
+    else tip = "请重启中台。";
+    const btns = [];
+    if (needRelay) btns.push({ label: "重启 relay", onClick: async () => {
+      const r = await restartRelay();
+      showMsg((r.ok ? "relay 重启完成。" : "relay 重启失败：") + r.text, r.ok);
+    }});
+    if (needHub) btns.push({ label: "重启中台", onClick: async () => {
+      const r = await restartHub();
+      showMsg((r.ok ? "中台重启完成。" : "中台重启失败：") + r.text, r.ok);
+    }});
+    if (!restart) {
+      showMsg(lines.join("\n") + "\n" + tip, true, btns);
+      return;
+    }
+    // 保存并重启：按实际改动重启；两者都改了只调一次整条链重启
+    showMsg(lines.join("\n") + "\n正在重启…", true);
+    if (needRelay && needHub) {
+      const r = await restartHub();
+      showMsg(lines.join("\n") + "\n" + (r.ok ? "已重启整条链（relay + 中台）。" : "重启失败：") + r.text, r.ok);
+    } else if (needRelay) {
+      const r = await restartRelay();
+      showMsg(lines.join("\n") + "\n" + (r.ok ? "relay 已重启。" : "relay 重启失败：") + r.text, r.ok);
+    } else {
+      const r = await restartHub();
+      showMsg(lines.join("\n") + "\n" + (r.ok ? "中台已重启。" : "中台重启失败：") + r.text, r.ok);
+    }
+  } catch (e) {
+    showMsg("保存失败：连不上配置服务（" + e.message + "）。", false);
+  } finally {
+    setBusy(false);
+  }
+}
+async function restoreBackup(file) {
+  if (!confirm("把备份 " + file + " 恢复为当前配置吗？（当前配置会先备份一次）")) return;
+  try {
+    const data = await postJson("/api/restore", { file });
+    if (!data.ok) {
+      showMsg("恢复失败：" + (data.error || "未知错误"), false);
+      return;
+    }
+    await load();
+    await loadBackups();
+    showMsg("已恢复备份 " + file + "。\n请重启中台生效。", true, [
+      { label: "重启中台", onClick: async () => {
+        const r = await restartHub();
+        showMsg((r.ok ? "中台重启完成。" : "中台重启失败：") + r.text, r.ok);
+      }}
+    ]);
+  } catch (e) {
+    showMsg("恢复失败：连不上配置服务（" + e.message + "）。", false);
+  }
+}
+function resetForm() {
+  if (!loaded) return;
+  const c = loaded.config;
+  HUB_FIELDS.forEach(f => {
+    if (f.id === "llm_key") { apiKeyTouched = false; }
+    setFieldValue(f, getPath(c, f.path));
+  });
+  RELAY_FIELDS.forEach(f => { $(f.id).value = (savedRelay && savedRelay[f.key]) || ""; });
+  // 工具复选框与固定话术表按 saved 快照重建
+  renderFuncs();
+  renderAudioRows(savedAudio);
+  refreshConditional();
+  updateDirty();
+  hideMsg();
+}
+
+// ---------- 事件 ----------
+document.querySelectorAll("input, select, textarea").forEach(el => {
+  el.addEventListener("input", updateDirty);
+  el.addEventListener("change", updateDirty);
+});
+["sel-LLM","sel-TTS","sel-ASR","sel-Memory"].forEach(id => {
+  $(id).addEventListener("change", refreshConditional);
+});
+$("llm_key").addEventListener("input", () => { apiKeyTouched = true; });
+$("btnSave").addEventListener("click", () => save(false));
+$("btnSaveRestart").addEventListener("click", () => save(true));
+$("btnReset").addEventListener("click", resetForm);
+load();
+</script>
+</body>
+</html>

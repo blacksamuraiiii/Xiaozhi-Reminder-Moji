@@ -17,19 +17,50 @@ New-Item -ItemType Directory -Force -Path $logsDir | Out-Null
 & (Join-Path $PSScriptRoot 'moji-hub.ps1') start
 
 # 2. Relay (Windows): idempotent, same trick as the gadget project's relay_start.ps1.
+# 启动参数从 tools/relay-config.json 读（面板写）；文件缺失或解析失败用内置默认
+# （与原来硬编码一致：target ws://127.0.0.1:8000、vid 0x303A、pid 0x1001、
+# path /gadget、log-level INFO），改参数不用改脚本，保存后重启 relay 生效。
+$relayCfg = @{
+    port = ""; vid = "0x303A"; pid = "0x1001"; target = "ws://127.0.0.1:8000";
+    path = "/gadget"; device_id = ""; sub = ""; log_level = "INFO"; log_file = ""
+}
+$relayConfigPath = Join-Path $PSScriptRoot 'relay-config.json'
+if (Test-Path $relayConfigPath) {
+    try {
+        $loaded = Get-Content $relayConfigPath -Raw | ConvertFrom-Json
+        foreach ($k in @("port","vid","pid","target","path","device_id","sub","log_level","log_file")) {
+            if ($null -ne $loaded.$k) { $relayCfg[$k] = [string]$loaded.$k }
+        }
+    } catch {
+        Write-Host ("relay-config: " + $relayConfigPath + " 解析失败，用内置默认 (" + $_.Exception.Message + ")")
+    }
+}
 # Log naming: per-launch timestamp under logs/ (no more numbered generations).
+# 面板若配了 log_file 就用它，否则用本次启动的时间戳文件。
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$relayLog = Join-Path $logsDir "relay-$stamp.log"
+$relayLog = if ($relayCfg.log_file) { $relayCfg.log_file } else { Join-Path $logsDir "relay-$stamp.log" }
+# “已在运行”判断：先按配置的 target 匹配；target 刚改过、旧进程还在用旧 target 时
+# 单靠 target 会漏判，再按脚本名兜底一次，避免重复起两个 relay。
 $running = Get-CimInstance Win32_Process |
-    Where-Object { $_.CommandLine -like '*usb_relay.py*--target*ws://127.0.0.1:8000*' }
+    Where-Object { $_.CommandLine -like "*usb_relay.py*--target*$($relayCfg.target)*" }
+if (-not $running) {
+    $running = Get-CimInstance Win32_Process |
+        Where-Object { $_.CommandLine -like '*usb_relay.py*' }
+}
 if ($running) {
     Write-Host ("relay: already up (pid " + (($running | ForEach-Object ProcessId) -join ',') + ")")
+    Write-Host "relay: note: if you changed relay params, restart the relay to apply them"
 } else {
-    $proc = Start-Process -FilePath $relayPy -WindowStyle Hidden -PassThru -ArgumentList @(
-        $relayScript, '--target', 'ws://127.0.0.1:8000',
-        '--vid', '0x303A', '--pid', '0x1001',
+    $relayArgs = @(
+        $relayScript, '--target', $relayCfg.target,
+        '--vid', $relayCfg.vid, '--pid', $relayCfg.pid,
+        '--path', $relayCfg.path, '--log-level', $relayCfg.log_level,
         '--log-file', $relayLog
     )
+    if ($relayCfg.port) { $relayArgs += @('--port', $relayCfg.port) }
+    if ($relayCfg.device_id) { $relayArgs += @('--device-id', $relayCfg.device_id) }
+    if ($relayCfg.sub) { $relayArgs += @('--sub', $relayCfg.sub) }
+    $proc = Start-Process -FilePath $relayPy -WindowStyle Hidden -PassThru -ArgumentList $relayArgs
     # pythonw has no console: a start-up failure otherwise looks like success.
     Start-Sleep -Seconds 2
     if (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue) {
