@@ -293,6 +293,20 @@ def build_config_view(cfg, paths):
         for key, value in audio_override.items():
             if isinstance(key, str) and isinstance(value, str) and value.strip():
                 audio[key] = value
+    # 面板只给三个动作的状态（已生成 / 缺几条），不暴露 agent 维度，也不允许改路径。
+    server_dir = paths[0]
+    fixed_notify = []
+    for action in ("任务已完成", "需要你授权", "需要你做出选择"):
+        files = {text: path for text, path in audio.items() if text.endswith(action)}
+        missing = [
+            text for text, path in files.items()
+            if not os.path.isfile(os.path.join(server_dir, path))
+        ]
+        fixed_notify.append({
+            "action": action,
+            "total": len(files),
+            "missing": len(missing),
+        })
     auth_key = (cfg.get("server", {}) or {}).get("auth_key", "") or ""
     auth_configured = bool(auth_key) and "你" not in str(auth_key)
     return {
@@ -344,7 +358,7 @@ def build_config_view(cfg, paths):
             },
             "wakeup_replies": replies,
             "notify_hub": notify,
-            "fixed_notify_audio": audio,
+            "fixed_notify": fixed_notify,
             # 只给状态，不给值：已配置 = 配置文件里固定了 server.auth_key
             "notify_auth_configured": auth_configured,
         },
@@ -523,9 +537,8 @@ def validate_and_build_override(payload, old_override):
         if set(hub) - {
             "queue_depth", "item_ttl_seconds", "offline_retry_delay",
             "max_attempts", "idle_wait_seconds", "speak_timeout_seconds",
-            "fixed_notify_audio",
         }:
-            return None, "notify_hub 只接受 6 个队列策略字段与 fixed_notify_audio"
+            return None, "notify_hub 只接受 6 个队列策略字段"
         entry = {}
         if "queue_depth" in hub:
             if not _is_int(hub["queue_depth"]) or hub["queue_depth"] < 1:
@@ -551,17 +564,6 @@ def validate_and_build_override(payload, old_override):
             if not _is_int(hub["speak_timeout_seconds"]) or hub["speak_timeout_seconds"] < 1:
                 return None, "notify_hub.speak_timeout_seconds 必须是 >= 1 的整数（秒）"
             entry["speak_timeout_seconds"] = hub["speak_timeout_seconds"]
-        # 整句音频映射：面板按动作折叠展示，保存时写回完整文本 → wav 路径。
-        if "fixed_notify_audio" in hub:
-            audio = hub["fixed_notify_audio"]
-            if not isinstance(audio, dict):
-                return None, "notify_hub.fixed_notify_audio 必须是对象（文本 -> wav 路径）"
-            for k, v in audio.items():
-                if not isinstance(k, str) or not k.strip():
-                    return None, "固定话术的文本键不能为空"
-                if not isinstance(v, str) or not v.strip():
-                    return None, f"固定话术[{k!r}] 的 wav 路径不能为空"
-            entry["fixed_notify_audio"] = dict(audio)
         if entry:
             override["notify_hub"] = entry
 

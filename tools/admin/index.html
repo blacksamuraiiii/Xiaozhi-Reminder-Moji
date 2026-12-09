@@ -221,7 +221,7 @@
           </div>
         </div>
         <div class="subhead">固定话术音频</div>
-        <div class="hint" style="margin-bottom:8px">整句合成（3 动作 × n agent），名字与动作之间没有拼接停顿。默认只显示 3 条动作，点「展开」可改该动作下各 agent 的 wav 路径。路径是中台里的相对路径（config/assets/*.wav）。</div>
+        <div class="hint" style="margin-bottom:8px">固定话术是整句缓存（3 条动作 × n 个 agent），名字与动作一起合成，无拼接停顿。这里只显示三个动作的预生成状态；音频由 tools/gen-notify-audio.py 生成，缺失时报「缺 N 条」并回落实时合成。</div>
         <div id="audioGroups"></div>
         <div class="subhead">鉴权状态</div>
         <div class="fields">
@@ -382,7 +382,7 @@ let maskedApiKey = "";
 let apiKeyTouched = false;
 let loaded = null;        // GET /api/config 的原始返回（saved 快照）
 let savedRelay = null;    // GET /api/relay-config 的 config（saved 快照）
-let savedAudio = {};   // 整句音频映射（文本 -> wav 路径）的 saved 快照
+let savedAudioStatus = [];  // 固定话术三个动作的状态快照
 
 // ---------- 字段注册：DOM id -> 保存 payload 路径、类型、重启对象 ----------
 // section 决定保存后提示重启谁：relay = 重启 relay，hub = 重启中台。
@@ -525,80 +525,25 @@ function refreshConditional() {
   $("sec-asr").classList.toggle("hidden", asr !== "FunASR");
   $("sec-memory").classList.toggle("hidden", mem !== "mem_local_short");
 }
-const AUDIO_ACTIONS = ["任务已完成", "需要你授权", "需要你做出选择"];
-
-function normalizeAudio(audio) {
-  const out = {};
-  Object.keys(audio || {}).sort().forEach(k => { out[k] = audio[k]; });
-  return out;
-}
-function splitAudioKey(text) {
-  for (const action of AUDIO_ACTIONS) {
-    if (text.endsWith(action)) {
-      return { action, agent: text.slice(0, text.length - action.length) };
-    }
-  }
-  return { action: "其他", agent: text };
-}
-function renderAudioGroups(audio) {
+function renderAudioStatus(rows) {
   const box = $("audioGroups");
   box.innerHTML = "";
-  const groups = new Map();
-  AUDIO_ACTIONS.forEach(a => groups.set(a, []));
-  Object.keys(audio || {}).forEach(text => {
-    const { action, agent } = splitAudioKey(text);
-    if (!groups.has(action)) groups.set(action, []);
-    groups.get(action).push({ text, agent });
-  });
-  groups.forEach((rows, action) => {
-    if (!rows.length) return;
-    const wrap = document.createElement("div");
-    wrap.className = "combo-group";
+  (rows || []).forEach(row => {
+    const div = document.createElement("div");
+    div.className = "combo-group";
     const head = document.createElement("div");
     head.className = "combo-head";
     const name = document.createElement("span");
     name.className = "key";
-    name.textContent = action;
-    const btn = document.createElement("button");
-    btn.className = "small";
-    btn.type = "button";
-    btn.textContent = "展开";
-    btn.addEventListener("click", () => {
-      const body = wrap.querySelector(".combo-body");
-      const hidden = body.classList.toggle("hidden");
-      btn.textContent = hidden ? "展开" : "收起";
-    });
+    name.textContent = row.action;
+    const status = document.createElement("span");
+    status.className = "badge " + (row.missing ? "warn" : "ok");
+    status.textContent = row.missing ? `缺 ${row.missing} 条` : `已预生成 ${row.total} 条`;
     head.appendChild(name);
-    head.appendChild(btn);
-    wrap.appendChild(head);
-    const body = document.createElement("div");
-    body.className = "combo-body hidden";
-    rows.forEach(({ text, agent }) => {
-      const row = document.createElement("div");
-      row.className = "combo-row";
-      const label = document.createElement("span");
-      label.textContent = agent ? agent.trim() : "(空)";
-      const input = document.createElement("input");
-      input.type = "text";
-      input.value = audio[text] || "";
-      input.dataset.audioText = text;
-      input.addEventListener("input", updateDirty);
-      row.appendChild(label);
-      row.appendChild(input);
-      body.appendChild(row);
-    });
-    wrap.appendChild(body);
-    box.appendChild(wrap);
+    head.appendChild(status);
+    div.appendChild(head);
+    box.appendChild(div);
   });
-}
-function collectAudio() {
-  const audio = {};
-  document.querySelectorAll("#audioGroups input[data-audio-text]").forEach(input => {
-    const text = input.dataset.audioText;
-    const path = input.value.trim();
-    if (text && path) audio[text] = path;
-  });
-  return normalizeAudio(audio);
 }
 function renderFuncs() {
   const funcsBox = $("funcs");
@@ -695,8 +640,8 @@ async function load() {
     fillSelect("sel-" + k, (ALLOWED.selected_module || {})[k] || [], c.selected_module[k] || "");
   });
   fillSelect("mem_llm", (ALLOWED.selected_module || {}).LLM || [], c.memory.mem_local_short_llm || "");
-  savedAudio = normalizeAudio(c.fixed_notify_audio || {});
-  renderAudioGroups(savedAudio);
+  savedAudioStatus = c.fixed_notify || [];
+  renderAudioStatus(savedAudioStatus);
   renderFuncs();
   const badge = $("authBadge");
   if (c.notify_auth_configured) {
@@ -745,12 +690,6 @@ function collectChangedHub() {
   const savedFuncs = (c.tools && c.tools.functions) || [];
   if (JSON.stringify(funcs.slice().sort()) !== JSON.stringify(savedFuncs.slice().sort())) {
     setPath(payload, ["tools", "functions"], funcs);
-    changed = true;
-  }
-  // 整句音频映射（任一路径不同就整体提交）
-  const audioNow = collectAudio();
-  if (JSON.stringify(audioNow) !== JSON.stringify(savedAudio)) {
-    setPath(payload, ["notify_hub", "fixed_notify_audio"], audioNow);
     changed = true;
   }
   return { payload, changed };
@@ -953,7 +892,7 @@ function resetForm() {
   RELAY_FIELDS.forEach(f => { $(f.id).value = (savedRelay && savedRelay[f.key]) || ""; });
   // 工具复选框与固定话术表按 saved 快照重建
   renderFuncs();
-  renderAudioGroups(savedAudio);
+  renderAudioStatus(savedAudioStatus);
   refreshConditional();
   updateDirty();
   hideMsg();
