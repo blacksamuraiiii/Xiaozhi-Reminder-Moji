@@ -70,7 +70,7 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
 
 - 只写自己的两个文件：服务端 `data/.config.admin.yaml`（`load_config()` 深合并）与 `tools/relay-config.json`（relay 启动参数），不直接改主配置，PyYAML 重写不丢注释。
 - 保存是全局的、只提交改动过的键；保存后按提示重启中台/relay，或点「保存并重启」。
-- 通知音频是「3 条动作 + 每个 agent 一条名字」拼接：服务端首次命中拼一条并缓存到 `config/assets/combo_*.wav`；换音色或新增 agent 跑 `tools/gen-notify-audio.py` 重生成基础音频。
+- 通知音频是整句缓存（3 条动作 × n 个 agent，共 3N 条），名字与动作一起合成，没有拼接停顿；面板只列 3 条动作，点「展开」可改该动作下各 agent 的 wav 路径。换音色或新增 agent 跑 `tools/gen-notify-audio.py` 重生成。
 - 详细说明见 `tools/admin/README.md`；本轮审核与实测记录见 `notes/评审-admin-panel-20261209.md`。
 
 ## 硬件
@@ -80,7 +80,7 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
 
 ## 版本
 
-- **v0.2.0-pre（2026-12-09，测试版）**：小智配置中台（5 标签：USB 连接 / 消息中台 / 模型与工具 / 提示词、唤醒回复与唤醒词 / 备份；含 CSRF 防护、备份防同秒覆盖、重启失败给手动命令）；通知音频改为 3 条动作 + n 条 agent 名拼接，裁掉首尾静音后「Hermes 任务已完成」3.1 → 1.53 秒；面板可改队列策略、唤醒回复预设、固定话术路径；天气插件修复公共 GeoAPI 路径（`/v2`）；USB 页新增重连 relay 与 USB 链路复位两个按钮。
+- **v0.2.0-pre（2026-12-09，测试版）**：小智配置中台（5 标签：USB 连接 / 消息中台 / 模型与工具 / 提示词、唤醒回复与唤醒词 / 备份；含 CSRF 防护、备份防同秒覆盖、重启失败给手动命令）；通知音频改为整句缓存（3 动作 × n agent，整句合成无拼接停顿，面板只列 3 条动作、可展开改路径）；面板可改队列策略、唤醒回复预设、固定话术路径；天气插件修复公共 GeoAPI 路径（`/v2`）；USB 页新增重连 relay 与 USB 链路复位两个按钮。
 - **v0.1.2（2026-12-08）**：唤醒即回「我在」（本地内嵌，断网可用）；TTS 播放期间统一 speaking 脸、说完回到本轮情绪；connecting 改为黄圈 + 与 neutral 同眼型，28 张表情帧率统一 100 ms；提醒改为实时优先（排队 TTL 2 分钟、离线重试 2×5 秒、忙时最多等 60 秒）。
 
 ## 致谢

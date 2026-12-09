@@ -100,9 +100,9 @@ XIAOZHI_SERVER_DIR=/home/you/xiaozhi-esp32-moji-server/main/xiaozhi-server \
 ## 消息中台
 
 - 队列策略 6 个数字走中台 admin override 文件（与唤醒回复同一机制），没有配置时用服务端内置默认值（64 / 120 秒 / 5 秒 / 2 次 / 60 秒 / 120 秒），保持向后兼容。
-- 通知拼接音频：预生成 **3 条动作**（任务已完成 / 需要你授权 / 需要你做出选择）+ **每个 agent 一条名字**（Hermes / DSH / WorkBuddy …），服务端收到「<agent><动作>」时首次用 ffmpeg 拼一条并缓存到 `config/assets/combo_*.wav`，之后直接播。总量 n+3 条，不再是 n×3。新增 agent：面板「消息中台」里加一行名字与名字音频，重跑 `tools/gen-notify-audio.py` 生成名字音频。
-- agent 名必须与 hook 发来的文本前缀逐字一致（`Hermes ` 带空格，`DSH` / `WorkBuddy` 不带）；动作文本由服务端动作表匹配，改了动作文本要同步改 hook。
-- 生成脚本：`~/.venvs/xiaozhi-server/bin/python tools/gen-notify-audio.py [--voice zh-CN-XiaoxiaoNeural]`，输出到中台 `config/assets/`（需联网，EdgeTTS 合成 + ffmpeg 转 24 kHz 单声道）。
+- 固定话术音频是整句缓存（3 条动作 × n 个 agent，共 3N 条）：名字与动作一起合成，没有拼接停顿。面板只列 3 条动作，点「展开」改该动作下各 agent 的 wav 路径；保存写 `notify_hub.fixed_notify_audio`（完整文本 → 路径）。
+- agent 名与 hook 文本必须逐字一致（`Hermes ` 带空格，`DSH` / `WorkBuddy` 不带）；改了动作文本要同步改 hook，否则失配会回落实时 TTS 并打 WARN。
+- 生成脚本：`~/.venvs/xiaozhi-server/bin/python tools/gen-notify-audio.py [--voice zh-CN-XiaoxiaoNeural]`，输出 9 条整句到中台 `config/assets/`（需联网，EdgeTTS + ffmpeg 转 24 kHz 单声道）。
 - 鉴权：`/api/notify` 用 `server.auth_key`（`X-Notify-Key`）。面板上不显示、不编辑这个 key 的值，只显示一个状态（已配置/未配置）。未配置时 hook 推送会 503，请在 `data/.config.yaml` 里固定 `server.auth_key`。
 
 ## USB 连接

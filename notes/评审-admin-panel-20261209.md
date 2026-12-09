@@ -58,3 +58,13 @@
 - `admin.py` 的 `_run_ps1` 在 WSL PATH 缺 interop 目录时找不到 powershell.exe（面板「保存并重启」失败）。改为 PATH → 常见绝对路径回退，手动命令给 Windows 路径。
 - 天气插件：`fetch_city_info` 的 GeoAPI 路径按 host 区分（`geoapi.qweather.com` 用 `/v2`，专属 host 用 `/geo/v2`）；用户新申请的和风 key 配在 `data/.config.yaml`（`api_host: devapi.qweather.com`），实测 geo/weather 均 200。
 
+## 七、三轮回退（2026-12-09 晚）
+
+用户真机试听后判定 3+N 拼接在名字与动作之间有可感知断点，改为整句 3N：
+
+- 服务端删除组合拼接（ffmpeg concat、combo 缓存、agents/actions 配置），恢复 `FIXED_NOTIFY_AUDIO` 整句映射优先；未命中且文本含动作词时打 WARN。
+- 生成脚本改为整句：`Hermes 任务已完成` / `DSH任务已完成` / `WorkBuddy任务已完成` 等 9 条（24 kHz 单声道），文件名与默认映射逐字对应。
+- 面板「消息中台」只显示 3 条动作，折叠卡片，展开后改该动作下各 agent 的 wav 路径；保存写 `fixed_notify_audio`。
+- 实测：推送「Hermes 任务已完成」命中整句缓存；页面 3 组 × 每组 3 条路径；9 条整句入库，6 条名字/动作片段删除。
+
+

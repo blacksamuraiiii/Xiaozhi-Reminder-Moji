@@ -122,19 +122,18 @@ NOTIFY_DEFAULTS = {
     "speak_timeout_seconds": 120,
 }
 
-# 通知拼接音频默认值（与服务端 notifyHandle.py 的 NOTIFY_COMBO_DEFAULTS 同一套）：
-# 3 条动作 + n 条 agent 名，组合音频首次命中时由服务端 ffmpeg 拼一条缓存。
-NOTIFY_COMBO_DEFAULTS = {
-    "agents": {
-        "Hermes": "config/assets/name_hermes.wav",
-        "DSH": "config/assets/name_dsh.wav",
-        "WorkBuddy": "config/assets/name_workbuddy.wav",
-    },
-    "actions": {
-        "任务已完成": "config/assets/action_done.wav",
-        "需要你授权": "config/assets/action_approval.wav",
-        "需要你做出选择": "config/assets/action_clarify.wav",
-    },
+# 固定话术整句音频默认值（与服务端 notifyHandle.FIXED_NOTIFY_AUDIO 同一套）：
+# 3 动作 × n agent 的整句缓存；面板按动作折叠成 3 组展示。
+FIXED_NOTIFY_AUDIO_DEFAULTS = {
+    "Hermes 任务已完成": "config/assets/hook_notify_done.wav",
+    "Hermes 需要你授权": "config/assets/hook_notify_approval.wav",
+    "Hermes 需要你做出选择": "config/assets/hook_notify_clarify.wav",
+    "DSH任务已完成": "config/assets/dsh_notify_done.wav",
+    "DSH需要你授权": "config/assets/dsh_notify_approval.wav",
+    "DSH需要你做出选择": "config/assets/dsh_notify_clarify.wav",
+    "WorkBuddy任务已完成": "config/assets/workbuddy_notify_done.wav",
+    "WorkBuddy需要你授权": "config/assets/workbuddy_notify_approval.wav",
+    "WorkBuddy需要你做出选择": "config/assets/workbuddy_notify_clarify.wav",
 }
 
 # 面板管理的顶层字段白名单（POST /api/config 只接受这些）
@@ -288,15 +287,12 @@ def build_config_view(cfg, paths):
     for key, default in NOTIFY_DEFAULTS.items():
         value = hub_cfg.get(key, default)
         notify[key] = value if isinstance(value, (int, float)) else default
-    combo = {section: dict(table) for section, table in NOTIFY_COMBO_DEFAULTS.items()}
-    combo_override = hub_cfg.get("fixed_notify", {}) or {}
-    if isinstance(combo_override, dict):
-        for section in ("agents", "actions"):
-            table = combo_override.get(section)
-            if isinstance(table, dict):
-                for key, value in table.items():
-                    if isinstance(key, str) and isinstance(value, str) and value.strip():
-                        combo[section][key] = value
+    audio = dict(FIXED_NOTIFY_AUDIO_DEFAULTS)
+    audio_override = hub_cfg.get("fixed_notify_audio", {}) or {}
+    if isinstance(audio_override, dict):
+        for key, value in audio_override.items():
+            if isinstance(key, str) and isinstance(value, str) and value.strip():
+                audio[key] = value
     auth_key = (cfg.get("server", {}) or {}).get("auth_key", "") or ""
     auth_configured = bool(auth_key) and "你" not in str(auth_key)
     return {
@@ -348,7 +344,7 @@ def build_config_view(cfg, paths):
             },
             "wakeup_replies": replies,
             "notify_hub": notify,
-            "fixed_notify": combo,
+            "fixed_notify_audio": audio,
             # 只给状态，不给值：已配置 = 配置文件里固定了 server.auth_key
             "notify_auth_configured": auth_configured,
         },
@@ -527,9 +523,9 @@ def validate_and_build_override(payload, old_override):
         if set(hub) - {
             "queue_depth", "item_ttl_seconds", "offline_retry_delay",
             "max_attempts", "idle_wait_seconds", "speak_timeout_seconds",
-            "fixed_notify", "fixed_notify_audio",
+            "fixed_notify_audio",
         }:
-            return None, "notify_hub 只接受 6 个队列策略字段与 fixed_notify（agents/actions）"
+            return None, "notify_hub 只接受 6 个队列策略字段与 fixed_notify_audio"
         entry = {}
         if "queue_depth" in hub:
             if not _is_int(hub["queue_depth"]) or hub["queue_depth"] < 1:
@@ -555,29 +551,7 @@ def validate_and_build_override(payload, old_override):
             if not _is_int(hub["speak_timeout_seconds"]) or hub["speak_timeout_seconds"] < 1:
                 return None, "notify_hub.speak_timeout_seconds 必须是 >= 1 的整数（秒）"
             entry["speak_timeout_seconds"] = hub["speak_timeout_seconds"]
-        if "fixed_notify" in hub:
-            combo = hub["fixed_notify"]
-            if not isinstance(combo, dict):
-                return None, "notify_hub.fixed_notify 必须是对象（agents / actions）"
-            if set(combo) - {"agents", "actions"}:
-                return None, "notify_hub.fixed_notify 只接受 agents / actions"
-            cleaned_combo = {}
-            for section in ("agents", "actions"):
-                table = combo.get(section)
-                if table is None:
-                    continue
-                if not isinstance(table, dict):
-                    return None, f"notify_hub.fixed_notify.{section} 必须是对象"
-                cleaned = {}
-                for key, value in table.items():
-                    if not isinstance(key, str) or not key.strip():
-                        return None, f"notify_hub.fixed_notify.{section} 的键不能为空"
-                    if not isinstance(value, str) or not value.strip():
-                        return None, f"notify_hub.fixed_notify.{section}[{key!r}] 的 wav 路径不能为空"
-                    cleaned[key.strip()] = value
-                cleaned_combo[section] = cleaned
-            entry["fixed_notify"] = cleaned_combo
-        # 旧整句映射：面板不再展示，保留写入通道（手改/回滚用）。
+        # 整句音频映射：面板按动作折叠展示，保存时写回完整文本 → wav 路径。
         if "fixed_notify_audio" in hub:
             audio = hub["fixed_notify_audio"]
             if not isinstance(audio, dict):

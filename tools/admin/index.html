@@ -73,6 +73,15 @@
   #msg .msg-btns { margin-top: 8px; display: flex; gap: 8px; flex-wrap: wrap; }
   #msg .msg-btns button { padding: 6px 12px; font-size: 13px; }
   .hidden { display: none; }
+
+  /* 固定话术：3 条动作折叠卡片，展开后显示各 agent 的整句音频路径 */
+  .combo-group { border: 1px solid #e5e7eb; border-radius: 8px; margin-bottom: 8px; overflow: hidden; }
+  .combo-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; background: #f8fafc; }
+  .combo-head .key { font-weight: 600; color: #333; }
+  .combo-body { padding: 8px 10px; display: grid; gap: 6px; }
+  .combo-row { display: flex; gap: 8px; align-items: center; }
+  .combo-row span { min-width: 90px; color: #64748b; font-size: 13px; }
+  .combo-row input { flex: 1; padding: 6px 8px; font-size: 13px; }
   .banner { padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 14px; background: #e8f0fe; color: #1a56db; }
   .banner.warn { background: #fef3c7; color: #92400e; }
   @media (max-width: 640px) {
@@ -211,17 +220,9 @@
             <div class="hint">一条提醒说这么久还没说完就强制复位。默认 120 秒。</div>
           </div>
         </div>
-        <div class="subhead">通知拼接音频</div>
-        <div class="hint" style="margin-bottom:8px">预生成 3 条动作 + 每个 agent 一条名字，收到「&lt;agent&gt;&lt;动作&gt;」时服务端首次拼一条并缓存。agent 名必须与 hook 发来的文本前缀逐字一致（Hermes 带空格、DSH/WorkBuddy 不带）。路径是中台里的相对路径（config/assets/*.wav）。</div>
-        <table class="audio">
-          <thead><tr><th>Agent 名（可改可加）</th><th>名字音频（可改）</th><th></th></tr></thead>
-          <tbody id="agentRows"></tbody>
-        </table>
-        <button class="small" id="btnAddAgent" type="button" style="margin-top:8px">新增 agent</button>
-        <table class="audio" style="margin-top:14px">
-          <thead><tr><th>动作文本（只读）</th><th>动作音频（可改）</th></tr></thead>
-          <tbody id="actionRows"></tbody>
-        </table>
+        <div class="subhead">固定话术音频</div>
+        <div class="hint" style="margin-bottom:8px">整句合成（3 动作 × n agent），名字与动作之间没有拼接停顿。默认只显示 3 条动作，点「展开」可改该动作下各 agent 的 wav 路径。路径是中台里的相对路径（config/assets/*.wav）。</div>
+        <div id="audioGroups"></div>
         <div class="subhead">鉴权状态</div>
         <div class="fields">
           <div class="field full">
@@ -381,7 +382,7 @@ let maskedApiKey = "";
 let apiKeyTouched = false;
 let loaded = null;        // GET /api/config 的原始返回（saved 快照）
 let savedRelay = null;    // GET /api/relay-config 的 config（saved 快照）
-let savedCombo = { agents: {}, actions: {} };  // 拼接音频的 saved 快照
+let savedAudio = {};   // 整句音频映射（文本 -> wav 路径）的 saved 快照
 
 // ---------- 字段注册：DOM id -> 保存 payload 路径、类型、重启对象 ----------
 // section 决定保存后提示重启谁：relay = 重启 relay，hub = 重启中台。
@@ -524,80 +525,80 @@ function refreshConditional() {
   $("sec-asr").classList.toggle("hidden", asr !== "FunASR");
   $("sec-memory").classList.toggle("hidden", mem !== "mem_local_short");
 }
-function normalizeCombo(combo) {
-  const norm = { agents: {}, actions: {} };
-  ["agents", "actions"].forEach(section => {
-    const table = (combo && combo[section]) || {};
-    Object.keys(table).sort().forEach(k => { norm[section][k] = table[k]; });
-  });
-  return norm;
+const AUDIO_ACTIONS = ["任务已完成", "需要你授权", "需要你做出选择"];
+
+function normalizeAudio(audio) {
+  const out = {};
+  Object.keys(audio || {}).sort().forEach(k => { out[k] = audio[k]; });
+  return out;
 }
-function buildAgentRow(name, path) {
-  const tr = document.createElement("tr");
-  const tdName = document.createElement("td");
-  const nameInput = document.createElement("input");
-  nameInput.type = "text";
-  nameInput.value = name || "";
-  nameInput.dataset.combo = "agent-name";
-  nameInput.addEventListener("input", updateDirty);
-  tdName.appendChild(nameInput);
-  const tdPath = document.createElement("td");
-  const pathInput = document.createElement("input");
-  pathInput.type = "text";
-  pathInput.value = path || "";
-  pathInput.dataset.combo = "agent-path";
-  pathInput.addEventListener("input", updateDirty);
-  tdPath.appendChild(pathInput);
-  const tdDel = document.createElement("td");
-  const del = document.createElement("button");
-  del.className = "small";
-  del.type = "button";
-  del.textContent = "删";
-  del.addEventListener("click", () => { tr.remove(); updateDirty(); });
-  tdDel.appendChild(del);
-  tr.appendChild(tdName);
-  tr.appendChild(tdPath);
-  tr.appendChild(tdDel);
-  return tr;
+function splitAudioKey(text) {
+  for (const action of AUDIO_ACTIONS) {
+    if (text.endsWith(action)) {
+      return { action, agent: text.slice(0, text.length - action.length) };
+    }
+  }
+  return { action: "其他", agent: text };
 }
-function renderComboRows(combo) {
-  const agents = (combo && combo.agents) || {};
-  const actions = (combo && combo.actions) || {};
-  const agentBox = $("agentRows");
-  agentBox.innerHTML = "";
-  Object.keys(agents).forEach(name => agentBox.appendChild(buildAgentRow(name, agents[name])));
-  const actionBox = $("actionRows");
-  actionBox.innerHTML = "";
-  Object.keys(actions).forEach(name => {
-    const tr = document.createElement("tr");
-    const tdName = document.createElement("td");
-    tdName.className = "key";
-    tdName.textContent = name;
-    const tdPath = document.createElement("td");
-    const pathInput = document.createElement("input");
-    pathInput.type = "text";
-    pathInput.value = actions[name] || "";
-    pathInput.dataset.combo = "action-path";
-    pathInput.addEventListener("input", updateDirty);
-    tdPath.appendChild(pathInput);
-    tr.appendChild(tdName);
-    tr.appendChild(tdPath);
-    actionBox.appendChild(tr);
+function renderAudioGroups(audio) {
+  const box = $("audioGroups");
+  box.innerHTML = "";
+  const groups = new Map();
+  AUDIO_ACTIONS.forEach(a => groups.set(a, []));
+  Object.keys(audio || {}).forEach(text => {
+    const { action, agent } = splitAudioKey(text);
+    if (!groups.has(action)) groups.set(action, []);
+    groups.get(action).push({ text, agent });
+  });
+  groups.forEach((rows, action) => {
+    if (!rows.length) return;
+    const wrap = document.createElement("div");
+    wrap.className = "combo-group";
+    const head = document.createElement("div");
+    head.className = "combo-head";
+    const name = document.createElement("span");
+    name.className = "key";
+    name.textContent = action;
+    const btn = document.createElement("button");
+    btn.className = "small";
+    btn.type = "button";
+    btn.textContent = "展开";
+    btn.addEventListener("click", () => {
+      const body = wrap.querySelector(".combo-body");
+      const hidden = body.classList.toggle("hidden");
+      btn.textContent = hidden ? "展开" : "收起";
+    });
+    head.appendChild(name);
+    head.appendChild(btn);
+    wrap.appendChild(head);
+    const body = document.createElement("div");
+    body.className = "combo-body hidden";
+    rows.forEach(({ text, agent }) => {
+      const row = document.createElement("div");
+      row.className = "combo-row";
+      const label = document.createElement("span");
+      label.textContent = agent ? agent.trim() : "(空)";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.value = audio[text] || "";
+      input.dataset.audioText = text;
+      input.addEventListener("input", updateDirty);
+      row.appendChild(label);
+      row.appendChild(input);
+      body.appendChild(row);
+    });
+    wrap.appendChild(body);
+    box.appendChild(wrap);
   });
 }
-function collectCombo() {
-  const agents = {}, actions = {};
-  document.querySelectorAll("#agentRows tr").forEach(tr => {
-    const name = tr.querySelector('input[data-combo="agent-name"]').value.trim();
-    const path = tr.querySelector('input[data-combo="agent-path"]').value.trim();
-    if (name && path) agents[name] = path;
+function collectAudio() {
+  const audio = {};
+  document.querySelectorAll("#audioGroups input[data-audio-text]").forEach(input => {
+    const text = input.dataset.audioText;
+    const path = input.value.trim();
+    if (text && path) audio[text] = path;
   });
-  document.querySelectorAll("#actionRows tr").forEach(tr => {
-    const name = tr.querySelector("td.key").textContent;
-    const path = tr.querySelector('input[data-combo="action-path"]').value.trim();
-    if (name && path) actions[name] = path;
-  });
-  return normalizeCombo({ agents, actions });
+  return normalizeAudio(audio);
 }
 function renderFuncs() {
   const funcsBox = $("funcs");
@@ -694,8 +695,8 @@ async function load() {
     fillSelect("sel-" + k, (ALLOWED.selected_module || {})[k] || [], c.selected_module[k] || "");
   });
   fillSelect("mem_llm", (ALLOWED.selected_module || {}).LLM || [], c.memory.mem_local_short_llm || "");
-  savedCombo = normalizeCombo(c.fixed_notify || {});
-  renderComboRows(savedCombo);
+  savedAudio = normalizeAudio(c.fixed_notify_audio || {});
+  renderAudioGroups(savedAudio);
   renderFuncs();
   const badge = $("authBadge");
   if (c.notify_auth_configured) {
@@ -746,10 +747,10 @@ function collectChangedHub() {
     setPath(payload, ["tools", "functions"], funcs);
     changed = true;
   }
-  // 拼接音频（agents/actions 任一不同就整体提交）
-  const comboNow = collectCombo();
-  if (JSON.stringify(comboNow) !== JSON.stringify(savedCombo)) {
-    setPath(payload, ["notify_hub", "fixed_notify"], comboNow);
+  // 整句音频映射（任一路径不同就整体提交）
+  const audioNow = collectAudio();
+  if (JSON.stringify(audioNow) !== JSON.stringify(savedAudio)) {
+    setPath(payload, ["notify_hub", "fixed_notify_audio"], audioNow);
     changed = true;
   }
   return { payload, changed };
@@ -952,7 +953,7 @@ function resetForm() {
   RELAY_FIELDS.forEach(f => { $(f.id).value = (savedRelay && savedRelay[f.key]) || ""; });
   // 工具复选框与固定话术表按 saved 快照重建
   renderFuncs();
-  renderComboRows(savedCombo);
+  renderAudioGroups(savedAudio);
   refreshConditional();
   updateDirty();
   hideMsg();
@@ -970,10 +971,6 @@ $("llm_key").addEventListener("input", () => { apiKeyTouched = true; });
 $("btnSave").addEventListener("click", () => save(false));
 $("btnSaveRestart").addEventListener("click", () => save(true));
 $("btnReset").addEventListener("click", resetForm);
-$("btnAddAgent").addEventListener("click", () => {
-  $("agentRows").appendChild(buildAgentRow("", ""));
-  updateDirty();
-});
 $("btnRelayRestart").addEventListener("click", async () => {
   if (!confirm("重启 relay（会连带重启中台），继续？")) return;
   showMsg("正在重连 USB…", true);
