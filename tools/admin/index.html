@@ -221,8 +221,27 @@
           </div>
         </div>
         <div class="subhead">固定话术音频</div>
-        <div class="hint" style="margin-bottom:8px">固定话术是整句缓存（3 条动作 × n 个 agent），名字与动作一起合成，无拼接停顿。这里只显示三个动作的预生成状态；音频由 tools/gen-notify-audio.py 生成，缺失时报「缺 N 条」并回落实时合成。</div>
-        <div id="audioGroups"></div>
+        <div class="hint" style="margin-bottom:8px">三个动作的播报文字：名字与动作一起整句合成，无拼接停顿。改文字保存后会自动重新生成 9 条音频（联网，约 15 秒）。</div>
+        <div class="fields">
+          <div class="field">
+            <label for="text_approval">授权</label>
+            <input type="text" id="text_approval">
+            <div class="hint">hook 发「需要你授权」时播这一句。</div>
+          </div>
+          <div class="field">
+            <label for="text_clarify">询问</label>
+            <input type="text" id="text_clarify">
+            <div class="hint">hook 发「需要你做出选择」时播这一句。</div>
+          </div>
+          <div class="field">
+            <label for="text_done">完成</label>
+            <input type="text" id="text_done">
+            <div class="hint">hook 发「任务已完成」时播这一句。</div>
+          </div>
+          <div class="field full">
+            <div class="hint" id="notifyAudioStatus">音频状态：加载中…</div>
+          </div>
+        </div>
         <div class="subhead">鉴权状态</div>
         <div class="fields">
           <div class="field full">
@@ -418,6 +437,9 @@ const HUB_FIELDS = [
   { id: "notify_max_attempts", path: ["notify_hub", "max_attempts"], type: "number", section: "hub" },
   { id: "notify_idle_wait", path: ["notify_hub", "idle_wait_seconds"], type: "number", section: "hub" },
   { id: "notify_speak_timeout", path: ["notify_hub", "speak_timeout_seconds"], type: "number", section: "hub" },
+  { id: "text_approval", path: ["notify_hub", "fixed_texts", "approval"], type: "text", section: "hub" },
+  { id: "text_clarify", path: ["notify_hub", "fixed_texts", "clarify"], type: "text", section: "hub" },
+  { id: "text_done", path: ["notify_hub", "fixed_texts", "done"], type: "text", section: "hub" },
 ];
 const RELAY_FIELDS = [
   { id: "relay_port", key: "port" },
@@ -526,24 +548,12 @@ function refreshConditional() {
   $("sec-memory").classList.toggle("hidden", mem !== "mem_local_short");
 }
 function renderAudioStatus(rows) {
-  const box = $("audioGroups");
-  box.innerHTML = "";
-  (rows || []).forEach(row => {
-    const div = document.createElement("div");
-    div.className = "combo-group";
-    const head = document.createElement("div");
-    head.className = "combo-head";
-    const name = document.createElement("span");
-    name.className = "key";
-    name.textContent = row.action;
-    const status = document.createElement("span");
-    status.className = "badge " + (row.missing ? "warn" : "ok");
-    status.textContent = row.missing ? `缺 ${row.missing} 条` : `已预生成 ${row.total} 条`;
-    head.appendChild(name);
-    head.appendChild(status);
-    div.appendChild(head);
-    box.appendChild(div);
-  });
+  const line = $("notifyAudioStatus");
+  if (!line) return;
+  const parts = (rows || []).map(row =>
+    row.missing ? `${row.action} 缺 ${row.missing} 条` : `${row.action} 已生成`
+  );
+  line.textContent = parts.length ? "音频状态：" + parts.join(" · ") : "音频状态：未知";
 }
 function renderFuncs() {
   const funcsBox = $("funcs");
@@ -812,6 +822,13 @@ async function save(restart) {
       }
       hubSaved = true;
       lines.push("中台配置已保存" + (data.backup ? "（旧文件已备份为 " + data.backup + "）" : ""));
+      if (hub.payload.notify_hub && hub.payload.notify_hub.fixed_texts) {
+        showMsg("正在重新生成固定话术音频（约 15 秒）…", true);
+        const regen = await postJson("/api/regenerate-notify-audio", {
+          fixed_texts: hub.payload.notify_hub.fixed_texts,
+        });
+        lines.push(regen.ok ? (regen.message || "音频已重新生成") : "音频生成失败：" + (regen.error || regen.message || "未知错误"));
+      }
     }
     if (relay.changed) {
       const data = await postJson("/api/relay-config", relay.payload);

@@ -100,9 +100,10 @@ XIAOZHI_SERVER_DIR=/home/you/xiaozhi-esp32-moji-server/main/xiaozhi-server \
 ## 消息中台
 
 - 队列策略 6 个数字走中台 admin override 文件（与唤醒回复同一机制），没有配置时用服务端内置默认值（64 / 120 秒 / 5 秒 / 2 次 / 60 秒 / 120 秒），保持向后兼容。
-- 固定话术音频是整句缓存（3 条动作 × n 个 agent，共 3N 条）：名字与动作一起合成，没有拼接停顿。面板只显示三个动作的预生成状态（已预生成 N 条 / 缺 N 条），不暴露 agent 路径；音频由 `tools/gen-notify-audio.py` 生成，缺文件时回落实时合成。
-- agent 名与 hook 文本必须逐字一致（`Hermes ` 带空格，`DSH` / `WorkBuddy` 不带）；改了动作文本要同步改 hook，否则失配会回落实时 TTS 并打 WARN。
-- 生成脚本：`~/.venvs/xiaozhi-server/bin/python tools/gen-notify-audio.py [--voice zh-CN-XiaoxiaoNeural]`，输出 9 条整句到中台 `config/assets/`（需联网，EdgeTTS + ffmpeg 转 24 kHz 单声道）。
+- 固定话术音频：三个动作（授权 / 询问 / 完成）各一个「播报文字」输入框，形态参考唤醒回复。名字与动作整句合成（3 动作 × n agent），无拼接停顿。
+- 改文字保存后自动调 `POST /api/regenerate-notify-audio` 重合成 9 条（联网，约 15–25 秒），页面显示进度；生成失败会提示原因，不谎称成功。
+- 播报文字与 hook 文本解耦：服务端按 hook 文本里的动作词（任务已完成 / 需要你授权 / 需要你做出选择）识别动作、按 agent 前缀识别名字，再播放 `<agent>_<key>.wav`。只有改了 hook 的动作词才需要同步改服务端。
+- 音频由 `tools/gen-notify-audio.py` 按默认文字生成并入库；面板改字后覆盖同名文件。
 - 鉴权：`/api/notify` 用 `server.auth_key`（`X-Notify-Key`）。面板上不显示、不编辑这个 key 的值，只显示一个状态（已配置/未配置）。未配置时 hook 推送会 503，请在 `data/.config.yaml` 里固定 `server.auth_key`。
 
 ## USB 连接

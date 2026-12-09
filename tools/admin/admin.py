@@ -46,9 +46,11 @@
   不设环境变量时，若伞形仓库的子模块已检出，也能自动推导。
 """
 
+import asyncio
 import glob
 import json
 import os
+import tempfile
 import shutil
 import subprocess
 import sys
@@ -135,6 +137,94 @@ FIXED_NOTIFY_AUDIO_DEFAULTS = {
     "WorkBuddy需要你授权": "config/assets/workbuddy_notify_approval.wav",
     "WorkBuddy需要你做出选择": "config/assets/workbuddy_notify_clarify.wav",
 }
+
+# 固定话术：3 动作 × n agent 的整句音频。面板只改三个动作的播报文字；
+# 保存后调 /api/regenerate-notify-audio 重合成 9 条（EdgeTTS + ffmpeg）。
+NOTIFY_ACTION_KEYS = ("done", "approval", "clarify")
+FIXED_TEXT_DEFAULTS = {
+    "done": "任务已完成",
+    "approval": "需要你授权",
+    "clarify": "需要你做出选择",
+}
+NOTIFY_AUDIO_AGENTS = (
+    ("Hermes ", "hook_notify"),
+    ("DSH", "dsh_notify"),
+    ("WorkBuddy", "workbuddy_notify"),
+)
+
+
+def _find_ffmpeg():
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    home = os.path.expanduser("~")
+    tools_dir = os.path.join(home, ".hermes", "tools")
+    if os.path.isdir(tools_dir):
+        for name in sorted(os.listdir(tools_dir)):
+            if name.startswith("ffmpeg-"):
+                candidate = os.path.join(tools_dir, name, "bin", "ffmpeg")
+                if os.path.isfile(candidate):
+                    return candidate
+    return None
+
+
+async def _synth_clip(text, out_wav, voice, ffmpeg):
+    import edge_tts
+
+    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
+        mp3 = tmp.name
+    try:
+        await edge_tts.Communicate(text, voice).save(mp3)
+        result = subprocess.run(
+            [ffmpeg, "-y", "-loglevel", "error", "-i", mp3, "-ar", "24000", "-ac", "1", out_wav],
+            capture_output=True, text=True, timeout=60,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip()[-200:])
+    finally:
+        try:
+            os.remove(mp3)
+        except OSError:
+            pass
+
+
+def regenerate_notify_audio(paths, texts, voice="zh-CN-XiaoxiaoNeural"):
+    """按当前播报文字重合成 9 条整句 wav。返回 (ok, message)。"""
+    server_dir = paths[0]
+    assets_dir = os.path.join(server_dir, "config", "assets")
+    os.makedirs(assets_dir, exist_ok=True)
+    try:
+        import edge_tts  # noqa: F401
+    except ImportError:
+        return False, "当前 Python 缺少 edge_tts：请用 ~/.venvs/xiaozhi-server/bin/python 启动面板"
+    ffmpeg = _find_ffmpeg()
+    if not ffmpeg:
+        return False, "找不到 ffmpeg（PATH 或 ~/.hermes/tools/ffmpeg-*/bin）"
+    count = 0
+    for prefix, stem in NOTIFY_AUDIO_AGENTS:
+        for key in NOTIFY_ACTION_KEYS:
+            out_wav = os.path.join(assets_dir, f"{stem}_{key}.wav")
+            try:
+                asyncio.run(_synth_clip(f"{prefix}{texts[key]}", out_wav, voice, ffmpeg))
+            except Exception as exc:  # noqa: BLE001
+                return False, f"生成 {os.path.basename(out_wav)} 失败：{exc}"
+            count += 1
+    return True, f"已重新生成 {count} 条音频"
+
+
+def validate_fixed_texts(texts):
+    """校验三个动作的播报文字。返回 (cleaned, error)。"""
+    if not isinstance(texts, dict):
+        return None, "notify_hub.fixed_texts 必须是对象"
+    cleaned = {}
+    for key in NOTIFY_ACTION_KEYS:
+        value = texts.get(key)
+        if not isinstance(value, str) or not value.strip():
+            return None, f"notify_hub.fixed_texts.{key} 不能为空"
+        if len(value.strip()) > 40:
+            return None, f"notify_hub.fixed_texts.{key} 太长（≤40 字）"
+        cleaned[key] = value.strip()
+    return cleaned, None
 
 # 面板管理的顶层字段白名单（POST /api/config 只接受这些）
 TOP_LEVEL_FIELDS = {
@@ -307,6 +397,13 @@ def build_config_view(cfg, paths):
             "total": len(files),
             "missing": len(missing),
         })
+    texts = dict(FIXED_TEXT_DEFAULTS)
+    text_override = hub_cfg.get("fixed_texts", {}) or {}
+    if isinstance(text_override, dict):
+        for key in FIXED_TEXT_DEFAULTS:
+            value = text_override.get(key)
+            if isinstance(value, str) and value.strip():
+                texts[key] = value.strip()
     auth_key = (cfg.get("server", {}) or {}).get("auth_key", "") or ""
     auth_configured = bool(auth_key) and "你" not in str(auth_key)
     return {
@@ -359,6 +456,7 @@ def build_config_view(cfg, paths):
             "wakeup_replies": replies,
             "notify_hub": notify,
             "fixed_notify": fixed_notify,
+            "fixed_texts": texts,
             # 只给状态，不给值：已配置 = 配置文件里固定了 server.auth_key
             "notify_auth_configured": auth_configured,
         },
@@ -537,8 +635,9 @@ def validate_and_build_override(payload, old_override):
         if set(hub) - {
             "queue_depth", "item_ttl_seconds", "offline_retry_delay",
             "max_attempts", "idle_wait_seconds", "speak_timeout_seconds",
+            "fixed_texts",
         }:
-            return None, "notify_hub 只接受 6 个队列策略字段"
+            return None, "notify_hub 只接受 6 个队列策略字段与 fixed_texts"
         entry = {}
         if "queue_depth" in hub:
             if not _is_int(hub["queue_depth"]) or hub["queue_depth"] < 1:
@@ -564,6 +663,11 @@ def validate_and_build_override(payload, old_override):
             if not _is_int(hub["speak_timeout_seconds"]) or hub["speak_timeout_seconds"] < 1:
                 return None, "notify_hub.speak_timeout_seconds 必须是 >= 1 的整数（秒）"
             entry["speak_timeout_seconds"] = hub["speak_timeout_seconds"]
+        if "fixed_texts" in hub:
+            cleaned, err = validate_fixed_texts(hub["fixed_texts"])
+            if err:
+                return None, err
+            entry["fixed_texts"] = cleaned
         if entry:
             override["notify_hub"] = entry
 
@@ -996,6 +1100,17 @@ class Handler(BaseHTTPRequestHandler):
                 "message": message,
                 "manual_command": manual,
             })
+        elif self.path == "/api/regenerate-notify-audio":
+            payload, err = self._read_json_body()
+            if err:
+                self._send_json({"ok": False, "error": err}, status=400)
+                return
+            texts, err = validate_fixed_texts((payload or {}).get("fixed_texts"))
+            if err:
+                self._send_json({"ok": False, "error": err}, status=400)
+                return
+            ok, message = regenerate_notify_audio(self.paths, texts)
+            self._send_json({"ok": ok, "message": message})
         elif self.path == "/api/usb-reset":
             # USB 链路复位：pnputil 重启 hub 面，专治设备节点卡死。需要管理员权限；
             # 非提权执行会失败，如实返回脚本输出与手动命令，不谎称成功。

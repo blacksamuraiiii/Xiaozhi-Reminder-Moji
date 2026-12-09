@@ -70,7 +70,7 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
 
 - 只写自己的两个文件：服务端 `data/.config.admin.yaml`（`load_config()` 深合并）与 `tools/relay-config.json`（relay 启动参数），不直接改主配置，PyYAML 重写不丢注释。
 - 保存是全局的、只提交改动过的键；保存后按提示重启中台/relay，或点「保存并重启」。
-- 通知音频是整句缓存（3 条动作 × n 个 agent，共 3N 条），名字与动作一起合成，没有拼接停顿；面板只显示三个动作的预生成状态，音频由 `tools/gen-notify-audio.py` 生成。
+- 通知音频是整句缓存（3 条动作 × n 个 agent），名字与动作一起合成，没有拼接停顿；面板只列三个动作（授权 / 询问 / 完成），每行可自定义播报文字，保存后自动重新生成 9 条音频。
 - 详细说明见 `tools/admin/README.md`；本轮审核与实测记录见 `notes/评审-admin-panel-20261209.md`。
 
 ## 硬件
