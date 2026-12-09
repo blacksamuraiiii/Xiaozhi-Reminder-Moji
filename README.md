@@ -25,7 +25,7 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
 | 组件 | 仓库 | 分支 |
 |---|---|---|
 | 固件（xiaozhi-esp32 fork） | [xiaozhi-esp32-moji](https://github.com/blacksamuraiiii/xiaozhi-esp32-moji) | `feat/usb-serial` |
-| 服务端（xiaozhi-esp32-server fork） | [xiaozhi-esp32-moji-server](https://github.com/blacksamuraiiii/xiaozhi-esp32-moji-server) | `feat/notify-hub` |
+| 服务端（xiaozhi-esp32-server fork） | [xiaozhi-esp32-moji-server](https://github.com/blacksamuraiiii/xiaozhi-esp32-moji-server) | `main` |
 
 两个 fork 以 git submodule 锚定在本仓库；USB relay（`tools/usb_relay.py`）已收编进本仓库，源自 [hermes-gadget](https://github.com/blacksamuraiiii/hermes-gadget-movecall-moji) 项目并带上残链踢醒补丁。Windows 侧跑它的 Python 需要 `pyserial` + `websockets>=14`，版本见 `tools/requirements-relay.txt`（一个干净的 conda/venv 环境即可）。
 
@@ -58,6 +58,21 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
 5. **日常**：`start.bat` / `stop.bat` / `restart.bat` 双击起停；`server-enable.bat` / `server-disable.bat`
    管登录自启（Startup 文件夹零提权，装好后每次开机自动拉链）。对 Hermes 说「N 分钟后提醒我 X」即建提醒。
 
+## 小智配置中台
+
+`tools/admin/` 是单页配置面板（Python 标准库 + PyYAML，无前端框架、无数据库、不引 CDN），只绑本机：
+
+```bash
+~/.venvs/xiaozhi-server/bin/python tools/admin/admin.py
+```
+
+打开 http://127.0.0.1:8004/ 。五个标签：USB 连接（relay 参数 + 重连 USB / USB 链路复位）、消息中台（队列策略 + 通知拼接音频 + 鉴权状态）、模型与工具、提示词、唤醒回复与唤醒词、备份。
+
+- 只写自己的两个文件：服务端 `data/.config.admin.yaml`（`load_config()` 深合并）与 `tools/relay-config.json`（relay 启动参数），不直接改主配置，PyYAML 重写不丢注释。
+- 保存是全局的、只提交改动过的键；保存后按提示重启中台/relay，或点「保存并重启」。
+- 通知音频是「3 条动作 + 每个 agent 一条名字」拼接：服务端首次命中拼一条并缓存到 `config/assets/combo_*.wav`；换音色或新增 agent 跑 `tools/gen-notify-audio.py` 重生成基础音频。
+- 详细说明见 `tools/admin/README.md`；本轮审核与实测记录见 `notes/评审-admin-panel-20261209.md`。
+
 ## 硬件
 
 - movecall moji esp32s3（ES8311 codec + 240×240 圆屏 + USB 供电，纯 USB 无 UART 引出）
@@ -65,6 +80,7 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
 
 ## 版本
 
+- **v0.2.0-pre（2026-12-09，测试版）**：小智配置中台（5 标签：USB 连接 / 消息中台 / 模型与工具 / 提示词、唤醒回复与唤醒词 / 备份；含 CSRF 防护、备份防同秒覆盖、重启失败给手动命令）；通知音频改为 3 条动作 + n 条 agent 名拼接，裁掉首尾静音后「Hermes 任务已完成」3.1 → 1.53 秒；面板可改队列策略、唤醒回复预设、固定话术路径；天气插件修复公共 GeoAPI 路径（`/v2`）；USB 页新增重连 relay 与 USB 链路复位两个按钮。
 - **v0.1.2（2026-12-08）**：唤醒即回「我在」（本地内嵌，断网可用）；TTS 播放期间统一 speaking 脸、说完回到本轮情绪；connecting 改为黄圈 + 与 neutral 同眼型，28 张表情帧率统一 100 ms；提醒改为实时优先（排队 TTL 2 分钟、离线重试 2×5 秒、忙时最多等 60 秒）。
 
 ## 致谢
