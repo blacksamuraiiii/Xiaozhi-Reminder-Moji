@@ -101,52 +101,16 @@
     </div>
     <!-- 标签栏 -->
     <div class="tabbar" id="tabbar">
-      <button class="tab active" data-tab="replies">唤醒回复</button>
       <button class="tab" data-tab="relay">USB 连接</button>
       <button class="tab" data-tab="notify">消息中台</button>
       <button class="tab" data-tab="model">模型与工具</button>
-      <button class="tab" data-tab="prompt">提示词与唤醒词</button>
+      <button class="tab active" data-tab="prompt">提示词与唤醒词</button>
       <button class="tab" data-tab="backups">备份</button>
     </div>
     <div id="msg"></div>
     <div class="panes">
 
-      <!-- 1. 唤醒回复 -->
-      <div class="pane active" id="pane-replies">
-        <h2>唤醒回复</h2>
-        <p class="sec-desc">板子被唤醒时播哪一句，由服务端按最近 LLM / TTS 的健康状态选。保存后重启中台生效。</p>
-        <div class="fields">
-          <div class="field full">
-            <div class="checkrow"><input type="checkbox" id="rep_enable"><label for="rep_enable">启用健康感知唤醒回复</label></div>
-            <div class="hint">关掉则不播唤醒回复，唤醒词当作普通话语交给 LLM（不回到随机回复）。</div>
-          </div>
-          <div class="field">
-            <label for="rep_healthy">正常 healthy</label>
-            <input type="text" id="rep_healthy">
-            <div class="hint">LLM 和 TTS 都正常时播这一句。</div>
-          </div>
-          <div class="field">
-            <label for="rep_network">网络已断开 network_down</label>
-            <input type="text" id="rep_network">
-            <div class="hint">两边都连不上时播这一句（先判网络）。</div>
-          </div>
-          <div class="field">
-            <label for="rep_llm">LLM 不可用 llm_down</label>
-            <input type="text" id="rep_llm">
-            <div class="hint">最近 LLM 调用失败时播这一句。</div>
-          </div>
-          <div class="field">
-            <label for="rep_tts">TTS 不可用 tts_down</label>
-            <input type="text" id="rep_tts">
-            <div class="hint">最近 TTS 调用失败时播这一句。</div>
-          </div>
-          <div class="field full">
-            <div class="hint">四句都会预先生成缓存音频放 config/assets/，断网时直接播缓存，不现调 TTS。健康状态实时显示暂未接（中台需另写健康文件或接口，见 README 后续想法）。</div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 2. USB 连接 -->
+      <!-- 1. USB 连接 -->
       <div class="pane" id="pane-relay">
         <h2>USB 连接</h2>
         <p class="sec-desc">relay 启动参数，面板写进伞形仓库 tools/relay-config.json，moji-start.ps1 从它读参拼命令行。保存后重启 relay 生效。</p>
@@ -201,6 +165,11 @@
           </div>
           <div class="field full">
             <div class="hint">改这里要重启 relay。注意：停/起脚本是整条链的，重启 relay 会连带重启中台。</div>
+            <div class="actions-row" style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap">
+              <button class="small" id="btnRelayRestart" type="button">重连 USB（重启 relay）</button>
+              <button class="small" id="btnUsbReset" type="button">USB 链路复位（需管理员）</button>
+            </div>
+            <div class="hint" id="usbHint">重连 USB：免管理员，几秒，解决大多数掉线。USB 链路复位：pnputil 重启 hub 面，专治设备节点卡死（重插无效），会短暂断开这台机器的所有 USB 设备，需要管理员权限。</div>
           </div>
         </div>
       </div>
@@ -242,11 +211,16 @@
             <div class="hint">一条提醒说这么久还没说完就强制复位。默认 120 秒。</div>
           </div>
         </div>
-        <div class="subhead">固定话术音频映射</div>
-        <div class="hint" style="margin-bottom:8px">文本键只读——必须与 hook 发来的文本逐字一致，改了就对不上；只改 wav 路径。路径是中台里的相对路径（config/assets/*.wav）。</div>
+        <div class="subhead">通知拼接音频</div>
+        <div class="hint" style="margin-bottom:8px">预生成 3 条动作 + 每个 agent 一条名字，收到「&lt;agent&gt;&lt;动作&gt;」时服务端首次拼一条并缓存。agent 名必须与 hook 发来的文本前缀逐字一致（Hermes 带空格、DSH/WorkBuddy 不带）。路径是中台里的相对路径（config/assets/*.wav）。</div>
         <table class="audio">
-          <thead><tr><th>固定文本（只读）</th><th>音频文件路径（可改）</th></tr></thead>
-          <tbody id="audioRows"></tbody>
+          <thead><tr><th>Agent 名（可改可加）</th><th>名字音频（可改）</th><th></th></tr></thead>
+          <tbody id="agentRows"></tbody>
+        </table>
+        <button class="small" id="btnAddAgent" type="button" style="margin-top:8px">新增 agent</button>
+        <table class="audio" style="margin-top:14px">
+          <thead><tr><th>动作文本（只读）</th><th>动作音频（可改）</th></tr></thead>
+          <tbody id="actionRows"></tbody>
         </table>
         <div class="subhead">鉴权状态</div>
         <div class="fields">
@@ -318,10 +292,40 @@
         <div class="hint">勾上的工具 LLM 才能调用；候选就是配置文件里已有的那几个，不新增。</div>
       </div>
 
-      <!-- 5. 提示词与唤醒词 -->
-      <div class="pane" id="pane-prompt">
-        <h2>提示词与唤醒词</h2>
-        <p class="sec-desc">系统提示词与唤醒词。保存后重启中台生效。</p>
+      <!-- 4. 提示词、唤醒回复与唤醒词 -->
+      <div class="pane active" id="pane-prompt">
+        <h2>提示词、唤醒回复与唤醒词</h2>
+        <p class="sec-desc">系统提示词、健康感知唤醒回复与唤醒词。保存后重启中台生效。</p>
+        <div class="subhead">唤醒回复</div>
+        <div class="fields">
+          <div class="field full">
+            <div class="checkrow"><input type="checkbox" id="rep_enable"><label for="rep_enable">启用健康感知唤醒回复</label></div>
+            <div class="hint">关掉则不播唤醒回复，唤醒词当作普通话语交给 LLM（不回到随机回复）。</div>
+          </div>
+          <div class="field">
+            <label for="rep_healthy">正常 healthy</label>
+            <input type="text" id="rep_healthy">
+            <div class="hint">LLM 和 TTS 都正常时播这一句。</div>
+          </div>
+          <div class="field">
+            <label for="rep_network">网络已断开 network_down</label>
+            <input type="text" id="rep_network">
+            <div class="hint">两边都连不上时播这一句（先判网络）。</div>
+          </div>
+          <div class="field">
+            <label for="rep_llm">LLM 不可用 llm_down</label>
+            <input type="text" id="rep_llm">
+            <div class="hint">最近 LLM 调用失败时播这一句。</div>
+          </div>
+          <div class="field">
+            <label for="rep_tts">TTS 不可用 tts_down</label>
+            <input type="text" id="rep_tts">
+            <div class="hint">最近 TTS 调用失败时播这一句。</div>
+          </div>
+          <div class="field full">
+            <div class="hint">四句都会预先生成缓存音频放 config/assets/，断网时直接播缓存，不现调 TTS。</div>
+          </div>
+        </div>
         <div class="subhead">系统提示词</div>
         <div class="fields">
           <div class="field full">
@@ -377,8 +381,7 @@ let maskedApiKey = "";
 let apiKeyTouched = false;
 let loaded = null;        // GET /api/config 的原始返回（saved 快照）
 let savedRelay = null;    // GET /api/relay-config 的 config（saved 快照）
-let savedAudio = {};      // 固定话术音频映射的 saved 快照（文本 -> wav 路径）
-let audioKeys = [];       // 固定话术的文本键（顺序固定，面板不改键）
+let savedCombo = { agents: {}, actions: {} };  // 拼接音频的 saved 快照
 
 // ---------- 字段注册：DOM id -> 保存 payload 路径、类型、重启对象 ----------
 // section 决定保存后提示重启谁：relay = 重启 relay，hub = 重启中台。
@@ -521,26 +524,80 @@ function refreshConditional() {
   $("sec-asr").classList.toggle("hidden", asr !== "FunASR");
   $("sec-memory").classList.toggle("hidden", mem !== "mem_local_short");
 }
-function renderAudioRows(audio) {
-  const tbody = $("audioRows");
-  tbody.innerHTML = "";
-  audioKeys = Object.keys(audio || {});
-  audioKeys.forEach(key => {
-    const tr = document.createElement("tr");
-    const tdKey = document.createElement("td");
-    tdKey.className = "key";
-    tdKey.textContent = key;
-    const tdPath = document.createElement("td");
-    const input = document.createElement("input");
-    input.type = "text";
-    input.value = audio[key] || "";
-    input.dataset.audioKey = key;
-    input.addEventListener("input", updateDirty);
-    tdPath.appendChild(input);
-    tr.appendChild(tdKey);
-    tr.appendChild(tdPath);
-    tbody.appendChild(tr);
+function normalizeCombo(combo) {
+  const norm = { agents: {}, actions: {} };
+  ["agents", "actions"].forEach(section => {
+    const table = (combo && combo[section]) || {};
+    Object.keys(table).sort().forEach(k => { norm[section][k] = table[k]; });
   });
+  return norm;
+}
+function buildAgentRow(name, path) {
+  const tr = document.createElement("tr");
+  const tdName = document.createElement("td");
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.value = name || "";
+  nameInput.dataset.combo = "agent-name";
+  nameInput.addEventListener("input", updateDirty);
+  tdName.appendChild(nameInput);
+  const tdPath = document.createElement("td");
+  const pathInput = document.createElement("input");
+  pathInput.type = "text";
+  pathInput.value = path || "";
+  pathInput.dataset.combo = "agent-path";
+  pathInput.addEventListener("input", updateDirty);
+  tdPath.appendChild(pathInput);
+  const tdDel = document.createElement("td");
+  const del = document.createElement("button");
+  del.className = "small";
+  del.type = "button";
+  del.textContent = "删";
+  del.addEventListener("click", () => { tr.remove(); updateDirty(); });
+  tdDel.appendChild(del);
+  tr.appendChild(tdName);
+  tr.appendChild(tdPath);
+  tr.appendChild(tdDel);
+  return tr;
+}
+function renderComboRows(combo) {
+  const agents = (combo && combo.agents) || {};
+  const actions = (combo && combo.actions) || {};
+  const agentBox = $("agentRows");
+  agentBox.innerHTML = "";
+  Object.keys(agents).forEach(name => agentBox.appendChild(buildAgentRow(name, agents[name])));
+  const actionBox = $("actionRows");
+  actionBox.innerHTML = "";
+  Object.keys(actions).forEach(name => {
+    const tr = document.createElement("tr");
+    const tdName = document.createElement("td");
+    tdName.className = "key";
+    tdName.textContent = name;
+    const tdPath = document.createElement("td");
+    const pathInput = document.createElement("input");
+    pathInput.type = "text";
+    pathInput.value = actions[name] || "";
+    pathInput.dataset.combo = "action-path";
+    pathInput.addEventListener("input", updateDirty);
+    tdPath.appendChild(pathInput);
+    tr.appendChild(tdName);
+    tr.appendChild(tdPath);
+    actionBox.appendChild(tr);
+  });
+}
+function collectCombo() {
+  const agents = {}, actions = {};
+  document.querySelectorAll("#agentRows tr").forEach(tr => {
+    const name = tr.querySelector('input[data-combo="agent-name"]').value.trim();
+    const path = tr.querySelector('input[data-combo="agent-path"]').value.trim();
+    if (name && path) agents[name] = path;
+  });
+  document.querySelectorAll("#actionRows tr").forEach(tr => {
+    const name = tr.querySelector("td.key").textContent;
+    const path = tr.querySelector('input[data-combo="action-path"]').value.trim();
+    if (name && path) actions[name] = path;
+  });
+  return normalizeCombo({ agents, actions });
 }
 function renderFuncs() {
   const funcsBox = $("funcs");
@@ -637,8 +694,8 @@ async function load() {
     fillSelect("sel-" + k, (ALLOWED.selected_module || {})[k] || [], c.selected_module[k] || "");
   });
   fillSelect("mem_llm", (ALLOWED.selected_module || {}).LLM || [], c.memory.mem_local_short_llm || "");
-  savedAudio = Object.assign({}, c.fixed_notify_audio || {});
-  renderAudioRows(savedAudio);
+  savedCombo = normalizeCombo(c.fixed_notify || {});
+  renderComboRows(savedCombo);
   renderFuncs();
   const badge = $("authBadge");
   if (c.notify_auth_configured) {
@@ -689,18 +746,10 @@ function collectChangedHub() {
     setPath(payload, ["tools", "functions"], funcs);
     changed = true;
   }
-  // 固定话术音频映射（只提交改了路径的那几条）
-  const audioChanged = {};
-  let audioHasChange = false;
-  document.querySelectorAll("#audioRows input").forEach(input => {
-    const key = input.dataset.audioKey;
-    if (input.value !== (savedAudio[key] || "")) {
-      audioChanged[key] = input.value;
-      audioHasChange = true;
-    }
-  });
-  if (audioHasChange) {
-    setPath(payload, ["notify_hub", "fixed_notify_audio"], audioChanged);
+  // 拼接音频（agents/actions 任一不同就整体提交）
+  const comboNow = collectCombo();
+  if (JSON.stringify(comboNow) !== JSON.stringify(savedCombo)) {
+    setPath(payload, ["notify_hub", "fixed_notify"], comboNow);
     changed = true;
   }
   return { payload, changed };
@@ -903,7 +952,7 @@ function resetForm() {
   RELAY_FIELDS.forEach(f => { $(f.id).value = (savedRelay && savedRelay[f.key]) || ""; });
   // 工具复选框与固定话术表按 saved 快照重建
   renderFuncs();
-  renderAudioRows(savedAudio);
+  renderComboRows(savedCombo);
   refreshConditional();
   updateDirty();
   hideMsg();
@@ -921,6 +970,38 @@ $("llm_key").addEventListener("input", () => { apiKeyTouched = true; });
 $("btnSave").addEventListener("click", () => save(false));
 $("btnSaveRestart").addEventListener("click", () => save(true));
 $("btnReset").addEventListener("click", resetForm);
+$("btnAddAgent").addEventListener("click", () => {
+  $("agentRows").appendChild(buildAgentRow("", ""));
+  updateDirty();
+});
+$("btnRelayRestart").addEventListener("click", async () => {
+  if (!confirm("重启 relay（会连带重启中台），继续？")) return;
+  showMsg("正在重连 USB…", true);
+  try {
+    const r = await postJson("/api/restart-relay");
+    showMsg(
+      (r.restarted ? "USB 已重连（relay 已重启）。" : "重连失败：") + (r.message || "") +
+      (r.manual_command ? "\n请手动执行：\n" + r.manual_command : ""),
+      !!r.restarted
+    );
+  } catch (e) {
+    showMsg("重连失败：连不上配置服务（" + e.message + "）。", false);
+  }
+});
+$("btnUsbReset").addEventListener("click", async () => {
+  if (!confirm("USB 链路复位会重启 hub 面，短暂断开这台机器的所有 USB 设备。继续？")) return;
+  showMsg("正在复位 USB 链路（需要管理员权限）…", true);
+  try {
+    const r = await postJson("/api/usb-reset");
+    showMsg(
+      (r.restarted ? "USB 链路复位完成。" : "复位未成功：") + (r.message || "") +
+      (r.manual_command ? "\n请手动执行：\n" + r.manual_command : ""),
+      !!r.restarted
+    );
+  } catch (e) {
+    showMsg("复位失败：连不上配置服务（" + e.message + "）。", false);
+  }
+});
 load();
 </script>
 </body>

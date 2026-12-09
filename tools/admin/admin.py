@@ -122,17 +122,19 @@ NOTIFY_DEFAULTS = {
     "speak_timeout_seconds": 120,
 }
 
-# 固定话术音频映射默认值（服务端 notifyHandle.py 用同一套；文本键只读，面板只改 wav 路径）
-FIXED_NOTIFY_AUDIO_DEFAULTS = {
-    "Hermes 任务已完成": "config/assets/hook_notify_done.wav",
-    "Hermes 需要你授权": "config/assets/hook_notify_approval.wav",
-    "Hermes 需要你做出选择": "config/assets/hook_notify_clarify.wav",
-    "DSH任务已完成": "config/assets/dsh_notify_done.wav",
-    "DSH需要你授权": "config/assets/dsh_notify_approval.wav",
-    "DSH需要你做出选择": "config/assets/dsh_notify_clarify.wav",
-    "WorkBuddy任务已完成": "config/assets/workbuddy_notify_done.wav",
-    "WorkBuddy需要你授权": "config/assets/workbuddy_notify_approval.wav",
-    "WorkBuddy需要你做出选择": "config/assets/workbuddy_notify_clarify.wav",
+# 通知拼接音频默认值（与服务端 notifyHandle.py 的 NOTIFY_COMBO_DEFAULTS 同一套）：
+# 3 条动作 + n 条 agent 名，组合音频首次命中时由服务端 ffmpeg 拼一条缓存。
+NOTIFY_COMBO_DEFAULTS = {
+    "agents": {
+        "Hermes": "config/assets/name_hermes.wav",
+        "DSH": "config/assets/name_dsh.wav",
+        "WorkBuddy": "config/assets/name_workbuddy.wav",
+    },
+    "actions": {
+        "任务已完成": "config/assets/action_done.wav",
+        "需要你授权": "config/assets/action_approval.wav",
+        "需要你做出选择": "config/assets/action_clarify.wav",
+    },
 }
 
 # 面板管理的顶层字段白名单（POST /api/config 只接受这些）
@@ -286,12 +288,15 @@ def build_config_view(cfg, paths):
     for key, default in NOTIFY_DEFAULTS.items():
         value = hub_cfg.get(key, default)
         notify[key] = value if isinstance(value, (int, float)) else default
-    audio = dict(FIXED_NOTIFY_AUDIO_DEFAULTS)
-    audio_override = hub_cfg.get("fixed_notify_audio", {}) or {}
-    if isinstance(audio_override, dict):
-        for key, value in audio_override.items():
-            if key in audio and isinstance(value, str) and value.strip():
-                audio[key] = value
+    combo = {section: dict(table) for section, table in NOTIFY_COMBO_DEFAULTS.items()}
+    combo_override = hub_cfg.get("fixed_notify", {}) or {}
+    if isinstance(combo_override, dict):
+        for section in ("agents", "actions"):
+            table = combo_override.get(section)
+            if isinstance(table, dict):
+                for key, value in table.items():
+                    if isinstance(key, str) and isinstance(value, str) and value.strip():
+                        combo[section][key] = value
     auth_key = (cfg.get("server", {}) or {}).get("auth_key", "") or ""
     auth_configured = bool(auth_key) and "你" not in str(auth_key)
     return {
@@ -343,7 +348,7 @@ def build_config_view(cfg, paths):
             },
             "wakeup_replies": replies,
             "notify_hub": notify,
-            "fixed_notify_audio": audio,
+            "fixed_notify": combo,
             # 只给状态，不给值：已配置 = 配置文件里固定了 server.auth_key
             "notify_auth_configured": auth_configured,
         },
@@ -522,9 +527,9 @@ def validate_and_build_override(payload, old_override):
         if set(hub) - {
             "queue_depth", "item_ttl_seconds", "offline_retry_delay",
             "max_attempts", "idle_wait_seconds", "speak_timeout_seconds",
-            "fixed_notify_audio",
+            "fixed_notify", "fixed_notify_audio",
         }:
-            return None, "notify_hub 只接受 6 个队列策略字段与 fixed_notify_audio"
+            return None, "notify_hub 只接受 6 个队列策略字段与 fixed_notify（agents/actions）"
         entry = {}
         if "queue_depth" in hub:
             if not _is_int(hub["queue_depth"]) or hub["queue_depth"] < 1:
@@ -550,16 +555,38 @@ def validate_and_build_override(payload, old_override):
             if not _is_int(hub["speak_timeout_seconds"]) or hub["speak_timeout_seconds"] < 1:
                 return None, "notify_hub.speak_timeout_seconds 必须是 >= 1 的整数（秒）"
             entry["speak_timeout_seconds"] = hub["speak_timeout_seconds"]
+        if "fixed_notify" in hub:
+            combo = hub["fixed_notify"]
+            if not isinstance(combo, dict):
+                return None, "notify_hub.fixed_notify 必须是对象（agents / actions）"
+            if set(combo) - {"agents", "actions"}:
+                return None, "notify_hub.fixed_notify 只接受 agents / actions"
+            cleaned_combo = {}
+            for section in ("agents", "actions"):
+                table = combo.get(section)
+                if table is None:
+                    continue
+                if not isinstance(table, dict):
+                    return None, f"notify_hub.fixed_notify.{section} 必须是对象"
+                cleaned = {}
+                for key, value in table.items():
+                    if not isinstance(key, str) or not key.strip():
+                        return None, f"notify_hub.fixed_notify.{section} 的键不能为空"
+                    if not isinstance(value, str) or not value.strip():
+                        return None, f"notify_hub.fixed_notify.{section}[{key!r}] 的 wav 路径不能为空"
+                    cleaned[key.strip()] = value
+                cleaned_combo[section] = cleaned
+            entry["fixed_notify"] = cleaned_combo
+        # 旧整句映射：面板不再展示，保留写入通道（手改/回滚用）。
         if "fixed_notify_audio" in hub:
             audio = hub["fixed_notify_audio"]
             if not isinstance(audio, dict):
                 return None, "notify_hub.fixed_notify_audio 必须是对象（文本 -> wav 路径）"
-            bad_keys = [k for k in audio if k not in FIXED_NOTIFY_AUDIO_DEFAULTS]
-            if bad_keys:
-                return None, f"fixed_notify_audio 不接受未知文本键：{', '.join(bad_keys)}（文本键只读，改了 hook 就对不上）"
             for k, v in audio.items():
+                if not isinstance(k, str) or not k.strip():
+                    return None, "固定话术的文本键不能为空"
                 if not isinstance(v, str) or not v.strip():
-                    return None, f"fixed_notify_audio[{k!r}] 的 wav 路径不能为空"
+                    return None, f"固定话术[{k!r}] 的 wav 路径不能为空"
             entry["fixed_notify_audio"] = dict(audio)
         if entry:
             override["notify_hub"] = entry
@@ -746,18 +773,50 @@ def _windows_path(wsl_path):
     return None
 
 
+_PS_ABS_CANDIDATES = (
+    "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+    "/mnt/c/Program Files/PowerShell/7/pwsh.exe",
+)
+
+
+def _find_powershell():
+    """找 PowerShell：先查 PATH，再查 Windows 常见绝对路径。
+
+    WSL 的 PATH 里不一定有 /mnt/c/Windows/System32（登录 shell 精简或 cron 语境），
+    shutil.which 会直接落空；但绝对路径在跨盘挂载下始终可执行。
+    """
+    for name in ("powershell.exe", "pwsh.exe"):
+        found = shutil.which(name)
+        if found:
+            return found
+    for path in _PS_ABS_CANDIDATES:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
 def _run_ps1(ps1_path):
     """跑一个 ps1（经 powershell.exe）。返回 (ok, message, manual_command)。
 
     ok 为 False 时绝不谎称成功，调用方把 manual_command 原样告诉用户。
+    手动命令给 Windows 路径——用户是在 Windows PowerShell 里粘贴执行。
     """
-    manual = f"powershell -NoProfile -ExecutionPolicy Bypass -File \"{ps1_path}\""
+    win_ps1 = _windows_path(ps1_path)
+    if win_ps1:
+        manual = (
+            f'powershell -NoProfile -ExecutionPolicy Bypass -File "{win_ps1}"'
+            "（在 Windows PowerShell 里执行）"
+        )
+    else:
+        manual = (
+            f'powershell -NoProfile -ExecutionPolicy Bypass -File "{ps1_path}"'
+            "（在 WSL 里执行，或在 Windows 里换成 C:\\ 路径）"
+        )
     if not os.path.isfile(ps1_path):
         return False, f"找不到 {os.path.basename(ps1_path)}", manual
-    powershell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
+    powershell = _find_powershell()
     if not powershell:
-        return False, "WSL 里找不到 powershell.exe，请在 Windows PowerShell 里手动执行", manual
-    win_ps1 = _windows_path(ps1_path)
+        return False, "找不到 powershell.exe / pwsh.exe，请在 Windows PowerShell 里手动执行", manual
     if not win_ps1:
         return False, "WSL 路径转 Windows 路径失败，请手动执行", manual
     try:
@@ -959,6 +1018,17 @@ class Handler(BaseHTTPRequestHandler):
                 "ok": restarted,
                 "restarted": restarted,
                 "message": message,
+                "manual_command": manual,
+            })
+        elif self.path == "/api/usb-reset":
+            # USB 链路复位：pnputil 重启 hub 面，专治设备节点卡死。需要管理员权限；
+            # 非提权执行会失败，如实返回脚本输出与手动命令，不谎称成功。
+            ps1 = os.path.join(self.umbrella_root, "tools", "usb_hub_reset.ps1")
+            ok, message, manual = _run_ps1(ps1)
+            self._send_json({
+                "ok": ok,
+                "restarted": ok,
+                "message": (message or "")[-1500:],
                 "manual_command": manual,
             })
         else:

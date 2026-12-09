@@ -5,7 +5,7 @@
 - 零构建：单个静态 `index.html` + 原生 JS，不引 CDN、不引框架。
 - 零数据库、零新服务：后端 `admin.py` 只用 Python 标准库 + PyYAML。
 - 只绑本机：`127.0.0.1:8004`（能改 API key、能重启中台/relay，绝不对外暴露）。
-- 6 个标签页：唤醒回复 / USB 连接 / 消息中台 / 模型与工具 / 提示词与唤醒词 / 备份。
+- 5 个标签页：USB 连接 / 消息中台 / 模型与工具 / 提示词、唤醒回复与唤醒词 / 备份。
 
 ## 启动
 
@@ -47,15 +47,14 @@ XIAOZHI_SERVER_DIR=/home/you/xiaozhi-esp32-moji-server/main/xiaozhi-server \
     ~/.venvs/xiaozhi-server/bin/python tools/admin/admin.py
 ```
 
-## 6 个标签页
+## 5 个标签页
 
 | 标签 | 管什么 | 保存后重启谁 |
 |---|---|---|
-| 唤醒回复 | `wakeup_replies`：启用开关 + 四句预设（healthy / network_down / llm_down / tts_down） | 中台 |
-| USB 连接 | relay 启动参数：port / vid / pid / target / path / device-id / sub / log-level / log-file | relay（会连带重启中台） |
-| 消息中台 | 队列策略 6 个数字（queue_depth / item_ttl_seconds / offline_retry_delay / max_attempts / idle_wait_seconds / speak_timeout_seconds）+ 固定话术音频映射 9 条（只改 wav 路径）+ /api/notify 鉴权状态 | 中台 |
+| USB 连接 | relay 启动参数（port / vid / pid / target / path / device-id / sub / log-level / log-file）+ 「重连 USB」「USB 链路复位」两个按钮 | relay（会连带重启中台） |
+| 消息中台 | 队列策略 6 个数字（queue_depth / item_ttl_seconds / offline_retry_delay / max_attempts / idle_wait_seconds / speak_timeout_seconds）+ 通知拼接音频（3 条动作 + n 条 agent 名）+ /api/notify 鉴权状态 | 中台 |
 | 模型与工具 | `selected_module` 下拉（VAD/ASR/LLM/VLLM/TTS/Memory/Intent，选项取自 `config.yaml` 实际存在的提供方）+ LLM（仅 ChatGLMLLM：model_name / api_key / url）+ TTS（仅 EdgeTTS：voice）+ ASR（仅 FunASR：model_dir / language）+ Memory（mem_local_short 时可配 llm）+ Tools（`Intent.function_call.functions` 复选） | 中台 |
-| 提示词与唤醒词 | 系统提示词 `prompt`、`system_error_response`、`end_prompt.enable`、`end_prompt.prompt` + 唤醒词 `enable_wakeup_words_response_cache`、`wakeup_words`（每行一个） | 中台 |
+| 提示词、唤醒回复与唤醒词 | 唤醒回复（`wakeup_replies`：启用开关 + 四句预设）+ 系统提示词 `prompt`、`system_error_response`、`end_prompt.enable`、`end_prompt.prompt` + 唤醒词 `enable_wakeup_words_response_cache`、`wakeup_words`（每行一个） | 中台 |
 | 备份 | 覆盖文件的备份列表（最近 5 个）+ 恢复按钮 | 恢复后重启中台 |
 
 `server.auth_key` 和其他没列的配置项不在页面上，改它们请直接改配置文件。
@@ -101,7 +100,9 @@ XIAOZHI_SERVER_DIR=/home/you/xiaozhi-esp32-moji-server/main/xiaozhi-server \
 ## 消息中台
 
 - 队列策略 6 个数字走中台 admin override 文件（与唤醒回复同一机制），没有配置时用服务端内置默认值（64 / 120 秒 / 5 秒 / 2 次 / 60 秒 / 120 秒），保持向后兼容。
-- 固定话术音频映射 9 条（Hermes×3、DSH×3、WorkBuddy×3）：文本键只读展示（必须与 hook 发来的文本逐字一致，改了就对不上），wav 路径可编辑。
+- 通知拼接音频：预生成 **3 条动作**（任务已完成 / 需要你授权 / 需要你做出选择）+ **每个 agent 一条名字**（Hermes / DSH / WorkBuddy …），服务端收到「<agent><动作>」时首次用 ffmpeg 拼一条并缓存到 `config/assets/combo_*.wav`，之后直接播。总量 n+3 条，不再是 n×3。新增 agent：面板「消息中台」里加一行名字与名字音频，重跑 `tools/gen-notify-audio.py` 生成名字音频。
+- agent 名必须与 hook 发来的文本前缀逐字一致（`Hermes ` 带空格，`DSH` / `WorkBuddy` 不带）；动作文本由服务端动作表匹配，改了动作文本要同步改 hook。
+- 生成脚本：`~/.venvs/xiaozhi-server/bin/python tools/gen-notify-audio.py [--voice zh-CN-XiaoxiaoNeural]`，输出到中台 `config/assets/`（需联网，EdgeTTS 合成 + ffmpeg 转 24 kHz 单声道）。
 - 鉴权：`/api/notify` 用 `server.auth_key`（`X-Notify-Key`）。面板上不显示、不编辑这个 key 的值，只显示一个状态（已配置/未配置）。未配置时 hook 推送会 503，请在 `data/.config.yaml` 里固定 `server.auth_key`。
 
 ## USB 连接
@@ -122,6 +123,11 @@ relay 启动参数（`tools/relay-config.json`）：
 
 `moji-start.ps1` 从该文件读参；文件缺失或解析失败用内置默认（与原来硬编码一致）。`moji-stop.ps1` 也从它读 target 找进程，改了 target 也停得掉（target 刚改过、旧进程还在用旧 target 时，兜底按脚本名再匹配一次）。
 
+页内两个按钮：
+
+- **重连 USB（重启 relay）**：调 `POST /api/restart-relay`，即 `moji-stop.ps1` + `moji-start.ps1`，免管理员、几秒，解决大多数掉线。
+- **USB 链路复位（需管理员）**：调 `POST /api/usb-reset`，跑 `tools/usb_hub_reset.ps1`（pnputil 重启 hub 面），专治设备节点卡死（重插、重启 relay 都无效）。会短暂断开这台机器的所有 USB 设备，需要管理员权限；非提权执行会失败并给出手动命令，不谎称成功。
+
 ## 接口一览
 
 | 方法 | 路径 | 说明 |
@@ -136,6 +142,7 @@ relay 启动参数（`tools/relay-config.json`）：
 | POST | `/api/restore` | 把指定备份写回当前配置（写前先备份当前文件） |
 | POST | `/api/restart` | 调 `moji-restart.ps1` 重启中台；失败返回手动命令 |
 | POST | `/api/restart-relay` | 调 `moji-stop.ps1` + `moji-start.ps1` 重启 relay；失败返回手动命令 |
+| POST | `/api/usb-reset` | 调 `usb_hub_reset.ps1` 复位 USB 链路（需管理员）；失败返回脚本输出与手动命令 |
 
 ## 不做的事
 
