@@ -27,7 +27,9 @@ $relayCfg = @{
 $relayConfigPath = Join-Path $PSScriptRoot 'relay-config.json'
 if (Test-Path $relayConfigPath) {
     try {
-        $loaded = Get-Content $relayConfigPath -Raw | ConvertFrom-Json
+        # -Encoding UTF8 必须显式给：PS 5.1 的 Get-Content 默认按系统 ANSI 解码，
+        # 无 BOM 的 UTF-8 中文注释会乱码，ConvertFrom-Json 直接抛错、参数全部回默认。
+        $loaded = Get-Content $relayConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
         foreach ($k in @("port","vid","pid","target","path","device_id","sub","log_level","log_file")) {
             if ($null -ne $loaded.$k) { $relayCfg[$k] = [string]$loaded.$k }
         }

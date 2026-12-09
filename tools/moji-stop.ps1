@@ -10,7 +10,8 @@ $relayTarget = "ws://127.0.0.1:8000"
 $relayConfigPath = Join-Path $PSScriptRoot 'relay-config.json'
 if (Test-Path $relayConfigPath) {
     try {
-        $loaded = Get-Content $relayConfigPath -Raw | ConvertFrom-Json
+        # -Encoding UTF8：PS 5.1 默认按 ANSI 读，无 BOM 的 UTF-8 中文注释会乱码解析失败。
+        $loaded = Get-Content $relayConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($null -ne $loaded.target -and [string]$loaded.target) { $relayTarget = [string]$loaded.target }
     } catch {
         Write-Host ("relay-config: " + $relayConfigPath + " 解析失败，用内置默认 target (" + $_.Exception.Message + ")")
