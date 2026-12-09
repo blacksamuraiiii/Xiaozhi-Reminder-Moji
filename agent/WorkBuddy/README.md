@@ -87,7 +87,7 @@ echo '{"hook_event_name":"SubagentStop"}' | node agent\WorkBuddy\notify.mjs --ex
 - **三句已进中台预缓存**：`config/assets/workbuddy_notify_{approval,clarify,done}.wav`
   （EdgeTTS `zh-CN-XiaoxiaoNeural`，24 kHz 单声道，与对话同音色），中台 `notifyHandle.py`
   的 `FIXED_NOTIFY_AUDIO` 已加三条映射，命中后直发音频、零外呼。改映射属服务端改动，
-  **中台要重启才生效**；重新克隆后 wav 不在库里，跑 `agent/WorkBuddy/gen-notify-wav.sh`
+  **中台要重启才生效**；重新克隆后 wav 不在库里，跑 `tools/gen-notify-audio.py`
   重生成（缓存缺失时中台自动回落实时合成，只会慢一两秒，不丢提醒）。
 - 推送是 fire-and-forget：失败不重试、不补发，避免板子离线时堆一沓过时提醒。
 - 同一个 kind 8 秒内只推一次（`%TEMP%\workbuddy-notify-state.json`）：挡住

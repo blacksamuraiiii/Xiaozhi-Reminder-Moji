@@ -41,7 +41,7 @@ Hermes 的三个工作事件实时镜像到小智提醒板（板子出表情脸 
 
 ## 说明
 
-- 三句固定话术的缓存音频由 `agent/hermes/gen-notify-wav.sh` 生成（EdgeTTS 同声线、24 kHz 单声道 PCM，与 DSH/WorkBuddy 缓存一致）。旧版是 16 kHz，听感发闷、发颤，已重新生成；换机器或重克隆后跑一次脚本即可。
+- 三句固定话术的缓存音频由 `tools/gen-notify-audio.py` 生成（EdgeTTS 同声线、24 kHz 单声道 PCM，与 DSH/WorkBuddy 缓存一致；该脚本是唯一实现，一次出三路 9 条）。旧版是 16 kHz，听感发闷、发颤，已重新生成；换机器或重克隆后跑一次脚本即可。
 - 调试尾巴默认关闭：设 `XIAOZHI_HOOK_DEBUG=1` 才会把每次 hook 的 payload 记到 `XIAOZHI_HOOK_DEBUG_LOG`（默认 `/tmp/hermes-hook-debug.log`）。
 - 推送带 `source: hermes-hook` 字段，只进中台日志，便于区分 Hermes / DSH 两路。
 - `pre_tool_call` 的 `matcher: terminal` 接线只为记录 payload 调试用，不驱动板子，可不接。

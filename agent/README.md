@@ -6,10 +6,12 @@
 
 ```
 agent/
-  hermes/      hook-notify.sh（Hermes hook）+ gen-notify-wav.sh
-  DSH/         宿主插件（index.js）+ gen-notify-wav.sh
-  WorkBuddy/   宿主插件（notify.mjs / install.mjs）+ gen-notify-wav.sh
+  hermes/      hook-notify.sh（Hermes hook）
+  DSH/         宿主插件（index.js）
+  WorkBuddy/   宿主插件（notify.mjs / install.mjs）
 ```
+
+三路的固定话术音频不在这里生成：统一由 `tools/gen-notify-audio.py` 一次合成 9 条。
 
 ## 1. 接口契约
 
@@ -47,7 +49,7 @@ agent/
 文件放中台 `config/assets/<name>_notify_{approval,clarify,done}.wav`，并在
 `core/handle/notifyHandle.py` 的 `FIXED_NOTIFY_AUDIO` 里加三条映射。
 
-生成规则（三路统一，改动前先看 `agent/*/gen-notify-wav.sh`）：
+生成规则（唯一实现 `tools/gen-notify-audio.py`，三路共用；面板重生成也调它，改动前先看它）：
 
 - EdgeTTS 声线 `zh-CN-XiaoxiaoNeural`（与中台 `config.yaml` 的 `EdgeTTS.voice` 一致）；
 - 24 kHz、单声道、`pcm_s16le`；
@@ -68,9 +70,9 @@ agent/
 
 ## 5. 新接入一个助手
 
-1. 建 `agent/<Name>/`，放 `README.md`（安装与验证）、事件入口脚本、`gen-notify-wav.sh`。
+1. 建 `agent/<Name>/`，放 `README.md`（安装与验证）、事件入口脚本。
 2. 三句文本按 §1 固定为 `<Name> 需要你授权 / 需要你做出选择 / 任务已完成`。
-3. 跑 `gen-notify-wav.sh` 生成三份 24 kHz + 前后静音缓存。
+3. 在 `tools/gen-notify-audio.py` 的 `AGENTS` 里加一行（分隔符照 hook 文本），跑它生成三份 24 kHz + 前后静音缓存。
 4. 在 `notifyHandle.py` 的 `FIXED_NOTIFY_AUDIO` 加三条映射。
 5. 语法自检：`bash -n`、`node --check`、JSON 解析；grep 一遍确认无密钥/内网 IP/MAC。
 6. 真机验收：连发两条提醒（第二条复用连接）、**连接后第一条首字不颤**、插话打不断、
