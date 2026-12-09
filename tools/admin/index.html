@@ -221,7 +221,7 @@
           </div>
         </div>
         <div class="subhead">固定话术音频</div>
-        <div class="hint" style="margin-bottom:8px">三个动作的播报文字：名字与动作一起整句合成，无拼接停顿。改文字保存后会自动重新生成 9 条音频（联网，约 15 秒）。</div>
+        <div class="hint" style="margin-bottom:8px">三个动作的播报文字：名字与动作一起整句合成，无拼接停顿。改文字保存后会自动重新生成 9 条音频（联网并发合成，实测约 12 秒）。</div>
         <div class="fields">
           <div class="field">
             <label for="text_approval">授权</label>
@@ -823,7 +823,7 @@ async function save(restart) {
       hubSaved = true;
       lines.push("中台配置已保存" + (data.backup ? "（旧文件已备份为 " + data.backup + "）" : ""));
       if (hub.payload.notify_hub && hub.payload.notify_hub.fixed_texts) {
-        showMsg("正在重新生成固定话术音频（约 15 秒）…", true);
+        showMsg("正在重新生成固定话术音频（约 12 秒）…", true);
         const regen = await postJson("/api/regenerate-notify-audio", {
           fixed_texts: hub.payload.notify_hub.fixed_texts,
         });

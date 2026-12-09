@@ -46,11 +46,9 @@
   不设环境变量时，若伞形仓库的子模块已检出，也能自动推导。
 """
 
-import asyncio
 import glob
 import json
 import os
-import tempfile
 import shutil
 import subprocess
 import sys
@@ -139,77 +137,63 @@ FIXED_NOTIFY_AUDIO_DEFAULTS = {
 }
 
 # 固定话术：3 动作 × n agent 的整句音频。面板只改三个动作的播报文字；
-# 保存后调 /api/regenerate-notify-audio 重合成 9 条（EdgeTTS + ffmpeg）。
+# 保存后调 /api/regenerate-notify-audio，由 tools/gen-notify-audio.py 重合成
+# 全部 9 条（合成逻辑、静音参数只有那一份，这里只负责转交与报错）。
 NOTIFY_ACTION_KEYS = ("done", "approval", "clarify")
 FIXED_TEXT_DEFAULTS = {
     "done": "任务已完成",
     "approval": "需要你授权",
     "clarify": "需要你做出选择",
 }
-NOTIFY_AUDIO_AGENTS = (
-    ("Hermes ", "hook_notify"),
-    ("DSH", "dsh_notify"),
-    ("WorkBuddy", "workbuddy_notify"),
-)
 
 
-def _find_ffmpeg():
-    found = shutil.which("ffmpeg")
-    if found:
-        return found
-    home = os.path.expanduser("~")
-    tools_dir = os.path.join(home, ".hermes", "tools")
-    if os.path.isdir(tools_dir):
-        for name in sorted(os.listdir(tools_dir)):
-            if name.startswith("ffmpeg-"):
-                candidate = os.path.join(tools_dir, name, "bin", "ffmpeg")
-                if os.path.isfile(candidate):
-                    return candidate
-    return None
+def resolve_fixed_texts(paths, partial):
+    """把面板传来的部分 fixed_texts 补成三键齐全，返回可直接校验的字典。
+
+    面板保存走脏跟踪，只提交改动过的键（index.html collectChangedHub），而重合
+    成需要三句都在。缺失键取当前生效配置，再缺回落 FIXED_TEXT_DEFAULTS——否则
+    「只改一个动作」会因缺键被 validate_fixed_texts 判 400，文字已落盘、音频不更新。
+    """
+    current = (load_effective_config(paths).get("notify_hub") or {}).get("fixed_texts") or {}
+    merged = dict(FIXED_TEXT_DEFAULTS)
+    for key in NOTIFY_ACTION_KEYS:
+        value = current.get(key)
+        if isinstance(value, str) and value.strip():
+            merged[key] = value.strip()
+    for key, value in (partial or {}).items():
+        if key in NOTIFY_ACTION_KEYS and isinstance(value, str):
+            merged[key] = value
+    return merged
 
 
-async def _synth_clip(text, out_wav, voice, ffmpeg):
-    import edge_tts
-
-    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp:
-        mp3 = tmp.name
-    try:
-        await edge_tts.Communicate(text, voice).save(mp3)
-        result = subprocess.run(
-            [ffmpeg, "-y", "-loglevel", "error", "-i", mp3, "-ar", "24000", "-ac", "1", out_wav],
-            capture_output=True, text=True, timeout=60,
-        )
-        if result.returncode != 0:
-            raise RuntimeError(result.stderr.strip()[-200:])
-    finally:
-        try:
-            os.remove(mp3)
-        except OSError:
-            pass
-
-
-def regenerate_notify_audio(paths, texts, voice="zh-CN-XiaoxiaoNeural"):
-    """按当前播报文字重合成 9 条整句 wav。返回 (ok, message)。"""
-    server_dir = paths[0]
-    assets_dir = os.path.join(server_dir, "config", "assets")
-    os.makedirs(assets_dir, exist_ok=True)
+def regenerate_notify_audio(umbrella_root, paths, texts, voice="zh-CN-XiaoxiaoNeural"):
+    """子进程调 tools/gen-notify-audio.py 重合成整句 wav。返回 (ok, message)。"""
     try:
         import edge_tts  # noqa: F401
     except ImportError:
         return False, "当前 Python 缺少 edge_tts：请用 ~/.venvs/xiaozhi-server/bin/python 启动面板"
-    ffmpeg = _find_ffmpeg()
-    if not ffmpeg:
-        return False, "找不到 ffmpeg（PATH 或 ~/.hermes/tools/ffmpeg-*/bin）"
-    count = 0
-    for prefix, stem in NOTIFY_AUDIO_AGENTS:
-        for key in NOTIFY_ACTION_KEYS:
-            out_wav = os.path.join(assets_dir, f"{stem}_{key}.wav")
-            try:
-                asyncio.run(_synth_clip(f"{prefix}{texts[key]}", out_wav, voice, ffmpeg))
-            except Exception as exc:  # noqa: BLE001
-                return False, f"生成 {os.path.basename(out_wav)} 失败：{exc}"
-            count += 1
-    return True, f"已重新生成 {count} 条音频"
+    script = os.path.join(umbrella_root, "tools", "gen-notify-audio.py")
+    if not os.path.isfile(script):
+        return False, f"找不到合成脚本：{script}"
+    assets_dir = os.path.join(paths[0], "config", "assets")
+    os.makedirs(assets_dir, exist_ok=True)
+    cmd = [
+        sys.executable, script,
+        "--out", assets_dir,
+        "--voice", voice,
+        "--texts", json.dumps(texts, ensure_ascii=False),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except subprocess.TimeoutExpired:
+        return False, "音频合成超时（300 秒）；已合成的几条仍在 assets 目录"
+    except OSError as exc:
+        return False, f"启动合成脚本失败：{exc}"
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        return False, f"合成失败：{detail[-400:]}"
+    made = sum(1 for line in (proc.stdout or "").splitlines() if line.startswith("ok "))
+    return True, f"已重新生成 {made} 条音频"
 
 
 def validate_fixed_texts(texts):
@@ -1044,6 +1028,16 @@ class Handler(BaseHTTPRequestHandler):
             if err:
                 self._send_json({"ok": False, "error": err}, status=400)
                 return
+            # fixed_texts 面板只提交改动的键，这里先按生效配置补齐三键再校验，
+            # 否则「只改一个动作」会被判缺键 400（B1）。
+            hub = (payload or {}).get("notify_hub")
+            if isinstance(hub, dict) and "fixed_texts" in hub:
+                partial = hub.get("fixed_texts")
+                if not isinstance(partial, dict):
+                    self._send_json({"ok": False, "error": "fixed_texts 必须是对象"}, status=400)
+                    return
+                payload = dict(payload or {})
+                payload["notify_hub"] = dict(hub, fixed_texts=resolve_fixed_texts(self.paths, partial))
             old_override = _read_yaml(self.paths[1])
             override, err = validate_and_build_override(payload, old_override)
             if err:
@@ -1104,11 +1098,15 @@ class Handler(BaseHTTPRequestHandler):
             if err:
                 self._send_json({"ok": False, "error": err}, status=400)
                 return
-            texts, err = validate_fixed_texts((payload or {}).get("fixed_texts"))
+            partial = (payload or {}).get("fixed_texts")
+            if partial is not None and not isinstance(partial, dict):
+                self._send_json({"ok": False, "error": "fixed_texts 必须是对象"}, status=400)
+                return
+            texts, err = validate_fixed_texts(resolve_fixed_texts(self.paths, partial))
             if err:
                 self._send_json({"ok": False, "error": err}, status=400)
                 return
-            ok, message = regenerate_notify_audio(self.paths, texts)
+            ok, message = regenerate_notify_audio(self.umbrella_root, self.paths, texts)
             self._send_json({"ok": ok, "message": message})
         elif self.path == "/api/usb-reset":
             # USB 链路复位：pnputil 重启 hub 面，专治设备节点卡死。需要管理员权限；
