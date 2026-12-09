@@ -567,6 +567,17 @@ def validate_and_build_override(payload, old_override):
     return override, None
 
 
+def _backup_path_for(override_path):
+    """生成不与已有备份冲突的备份路径：同秒内多次保存时追加 -1/-2 序号，不覆盖上一个回滚点。"""
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    candidate = f"{override_path}.bak.{stamp}"
+    n = 1
+    while os.path.exists(candidate):
+        candidate = f"{override_path}.bak.{stamp}-{n}"
+        n += 1
+    return candidate
+
+
 def write_override(paths, override):
     """写回 override 文件。写前备份旧文件为 .bak.<时间戳>。返回 (backup_path, error)。"""
     _, override_path, _, _ = paths
@@ -574,8 +585,7 @@ def write_override(paths, override):
     try:
         os.makedirs(os.path.dirname(override_path), exist_ok=True)
         if os.path.isfile(override_path):
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            backup_path = f"{override_path}.bak.{stamp}"
+            backup_path = _backup_path_for(override_path)
             shutil.copy2(override_path, backup_path)
         with open(override_path, "w", encoding="utf-8") as f:
             yaml.safe_dump(override, f, allow_unicode=True, sort_keys=False)
@@ -625,8 +635,7 @@ def restore_backup(paths, filename):
     try:
         os.makedirs(os.path.dirname(override_path), exist_ok=True)
         if os.path.isfile(override_path):
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-            backup_path = f"{override_path}.bak.{stamp}"
+            backup_path = _backup_path_for(override_path)
             shutil.copy2(override_path, backup_path)
         shutil.copy2(backup_file, override_path)
         return backup_path, None
@@ -830,7 +839,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _origin_ok(self):
+        """挡 CSRF：跨站页面发来的 POST 会带异源 Origin，直接拒。
+
+        本机页面（http://127.0.0.1:8004）与命令行（无 Origin 头）放行。
+        配合下面 Content-Type: application/json 的强制校验，跨站 simple request
+        （text/plain / form）也进不来——面板能改 api_key、能重启服务，不能只靠「绑本机」。
+        """
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        return origin in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
+
     def _read_json_body(self):
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            return None, "Content-Type 必须是 application/json（挡跨站表单提交）"
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -873,6 +897,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "error": "未知接口"}, status=404)
 
     def do_POST(self):
+        # 所有写接口（含 restart，不读 body）先过 Origin 校验，挡跨站伪造请求。
+        if not self._origin_ok():
+            self._send_json({"ok": False, "error": "跨站请求被拒绝（Origin 不匹配）"}, status=403)
+            return
         if self.path == "/api/config":
             payload, err = self._read_json_body()
             if err:

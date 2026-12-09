@@ -5,4 +5,4 @@
 [submodule "xiaozhi-esp32-moji-server"]
 	path = xiaozhi-esp32-moji-server
 	url = https://github.com/blacksamuraiiii/xiaozhi-esp32-moji-server.git
-	branch = feat/notify-hub
+	branch = main
