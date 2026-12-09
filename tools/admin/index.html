@@ -956,6 +956,11 @@ $("btnUsbReset").addEventListener("click", async () => {
   }
 });
 load();
+// 支持 #notify / #relay / #model / #prompt / #backups 直达标签（也方便无头截图核页面）。
+window.addEventListener("load", () => {
+  const tab = document.querySelector(`.tab[data-tab="${location.hash.slice(1)}"]`);
+  if (tab) tab.click();
+});
 </script>
 </body>
 </html>

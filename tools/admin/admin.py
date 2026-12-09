@@ -454,9 +454,8 @@ def build_config_view(cfg, paths):
                 "wakeup_words": list(cfg.get("wakeup_words", []) or []),
             },
             "wakeup_replies": replies,
-            "notify_hub": notify,
+            "notify_hub": dict(notify, fixed_texts=texts),
             "fixed_notify": fixed_notify,
-            "fixed_texts": texts,
             # 只给状态，不给值：已配置 = 配置文件里固定了 server.auth_key
             "notify_auth_configured": auth_configured,
         },
