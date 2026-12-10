@@ -57,6 +57,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import yaml
 
+
+class ConfigParseError(Exception):
+    """YAML 配置文件损坏。
+
+    yaml.YAMLError 不是 OSError/ValueError 的子类，裸捕那两类拦不住它；
+    单独定义成显式异常，让读配置的调用方决定报 500 还是跳过。
+    """
+
+
 HOST = "127.0.0.1"
 PORT = 8004
 
@@ -80,7 +89,7 @@ def load_allowed_providers(base_config_path):
     try:
         with open(base_config_path, "r", encoding="utf-8") as f:
             cfg = yaml.safe_load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError, yaml.YAMLError):
         return {}, []
     if not isinstance(cfg, dict):
         return {}, []
@@ -315,10 +324,17 @@ def deep_merge(base, override):
 
 
 def _read_yaml(path):
+    """读 YAML 配置文件。文件不存在返回 {}；文件损坏抛 ConfigParseError。
+
+    损坏时不得静默返回 {}：面板会把默认值当生效值展示，一保存就覆盖损坏文件。
+    """
     if not os.path.isfile(path):
         return {}
-    with open(path, "r", encoding="utf-8") as f:
-        data = yaml.safe_load(f)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except yaml.YAMLError as e:
+        raise ConfigParseError(f"{path} 解析失败：{e}") from e
     return data if isinstance(data, dict) else {}
 
 
@@ -669,19 +685,31 @@ def _backup_path_for(override_path):
 
 
 def write_override(paths, override):
-    """写回 override 文件。写前备份旧文件为 .bak.<时间戳>。返回 (backup_path, error)。"""
+    """写回 override 文件：先写临时文件再 rename（原子替换，中途断电不留截断文件）。
+    写前备份旧文件为 .bak.<时间戳>。返回 (backup_path, error)。
+    """
     _, override_path, _, _ = paths
     backup_path = None
+    tmp_path = None
     try:
         os.makedirs(os.path.dirname(override_path), exist_ok=True)
         if os.path.isfile(override_path):
             backup_path = _backup_path_for(override_path)
             shutil.copy2(override_path, backup_path)
-        with open(override_path, "w", encoding="utf-8") as f:
+        tmp_path = override_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
             yaml.safe_dump(override, f, allow_unicode=True, sort_keys=False)
+        os.replace(tmp_path, override_path)  # 同目录 rename，原子替换
+        tmp_path = None
         return backup_path, None
     except OSError as e:
         return None, f"写文件失败：{e}"
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
 
 def list_backups(override_path, limit=5):
@@ -718,7 +746,7 @@ def restore_backup(paths, filename):
             data = yaml.safe_load(f)
         if data is not None and not isinstance(data, dict):
             return None, f"备份文件内容不是对象：{base}"
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, yaml.YAMLError) as e:
         return None, f"读备份文件失败：{e}"
     # 先备份当前文件，再把备份内容写回
     backup_path = None
@@ -973,6 +1001,17 @@ class Handler(BaseHTTPRequestHandler):
             return True
         return origin in (f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}")
 
+    def _send_broken_config(self, e):
+        """配置/override 文件损坏时的统一响应：500 + 指明恢复途径。
+
+        必须报 JSON 而不是让异常断连——断连时前端只显示「连不上配置服务」，
+        误导为服务未启动。restore 不读损坏的 override，仍可救。
+        """
+        self._send_json({
+            "ok": False,
+            "error": f"配置文件损坏：{e}；可手改该文件，或调 /api/restore 回滚备份",
+        }, status=500)
+
     def _read_json_body(self):
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if ctype != "application/json":
@@ -1001,6 +1040,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"ok": True, **build_config_view(cfg, self.paths)})
             except OSError as e:
                 self._send_json({"ok": False, "error": f"读配置失败：{e}"}, status=500)
+            except ConfigParseError as e:
+                self._send_broken_config(e)
         elif self.path == "/api/relay-config":
             try:
                 cfg, has_file = read_relay_config(self.relay_config_path)
@@ -1037,8 +1078,16 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json({"ok": False, "error": "fixed_texts 必须是对象"}, status=400)
                     return
                 payload = dict(payload or {})
-                payload["notify_hub"] = dict(hub, fixed_texts=resolve_fixed_texts(self.paths, partial))
-            old_override = _read_yaml(self.paths[1])
+                try:
+                    payload["notify_hub"] = dict(hub, fixed_texts=resolve_fixed_texts(self.paths, partial))
+                except ConfigParseError as e:
+                    self._send_broken_config(e)
+                    return
+            try:
+                old_override = _read_yaml(self.paths[1])
+            except ConfigParseError as e:
+                self._send_broken_config(e)
+                return
             override, err = validate_and_build_override(payload, old_override)
             if err:
                 self._send_json({"ok": False, "error": err}, status=400)
@@ -1102,7 +1151,11 @@ class Handler(BaseHTTPRequestHandler):
             if partial is not None and not isinstance(partial, dict):
                 self._send_json({"ok": False, "error": "fixed_texts 必须是对象"}, status=400)
                 return
-            texts, err = validate_fixed_texts(resolve_fixed_texts(self.paths, partial))
+            try:
+                texts, err = validate_fixed_texts(resolve_fixed_texts(self.paths, partial))
+            except ConfigParseError as e:
+                self._send_broken_config(e)
+                return
             if err:
                 self._send_json({"ok": False, "error": err}, status=400)
                 return
