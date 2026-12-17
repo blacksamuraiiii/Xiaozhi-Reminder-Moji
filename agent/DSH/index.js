@@ -254,8 +254,9 @@ function errorText(error) {
   return error?.message ?? String(error)
 }
 
-/** 取本轮助手最终文本：只认 type==='text' 的块（跳过思考、工具调用等）。 */
+/** 取本轮助手最终文本：只认 type==='text' 的块（跳过思考、工具调用等）；兼容 content 直接是字符串。 */
 function extractAssistantText(message) {
+  if (typeof message?.content === 'string') return message.content.trim()
   const blocks = message?.content
   if (!Array.isArray(blocks)) return ''
   return blocks
@@ -428,7 +429,8 @@ function startVoiceClient(ctx, settings, keyState, log, voiceState) {
 
   /** 语音会话的事件：收集助手文本，turn/end 定结果。全局 session/event 监听器只对 Set 内会话转发到这里。 */
   function onSessionEvent(session, event) {
-    if (active === null || session?.id !== active.sessionId) return
+    const sid = session?.id ?? session?.header?.id
+    if (active === null || sid !== active.sessionId) return
     if (event?.type === 'turn/start') {
       active.lastText = ''
       return
@@ -549,6 +551,14 @@ function startVoiceClient(ctx, settings, keyState, log, voiceState) {
       })
       if (stopped) throw new Error('插件已停用')
       const agent = handle.agent
+      // 宿主若没有沿用请求里的 sessionId，按它实际分配的 id 改标记（否则语音会话会被当成普通会话推「已完成」）
+      const actualSessionId = agent?.session?.id ?? agent?.session?.header?.id
+      if (typeof actualSessionId === 'string' && actualSessionId !== '' && actualSessionId !== sessionId) {
+        sessions.delete(sessionId)
+        sessions.add(actualSessionId)
+        current.sessionId = actualSessionId
+        log.warn(`${tag} 宿主会话 id 与请求不一致，已改按 ${actualSessionId.slice(0, 16)}… 标记语音会话`)
+      }
       try {
         ctx.get('sessionTitle')?.rename?.(agent.session, voiceTitle(task.text))
       } catch (error) {
@@ -592,7 +602,7 @@ function startVoiceClient(ctx, settings, keyState, log, voiceState) {
     else log.warn(`${tag} 结束（${seconds}s）：${result.error}`)
     if (!stopped) await postReply(id, result)
     if (active === current) active = null
-    sessions.delete(sessionId)
+    sessions.delete(current.sessionId)
     if (handle !== null) {
       try {
         await handle.dispose()
