@@ -14,3 +14,6 @@ flash-site/
 
 # 配置面板维护的 relay 启动参数（本地件；缺省值由 moji-start.ps1 内置默认兜底）
 tools/relay-config.json
+
+# WorkBuddy 在工作区写的 memory 目录（运行时产物，不入库）
+.workbuddy/
