@@ -175,8 +175,23 @@ def resolve_fixed_texts(paths, partial):
     return merged
 
 
-def regenerate_notify_audio(umbrella_root, paths, texts, voice="zh-CN-XiaoxiaoNeural"):
+def effective_edge_voice(paths, default="zh-CN-XiaoxiaoNeural"):
+    """取生效配置里的 EdgeTTS 音色；固定话术缓存音频必须与当前音色一致。"""
+    try:
+        cfg = load_effective_config(paths)
+        tts_name = ((cfg.get("selected_module") or {}).get("TTS")) or "EdgeTTS"
+        voice = ((cfg.get("TTS") or {}).get(tts_name) or {}).get("voice")
+        if isinstance(voice, str) and voice.strip():
+            return voice.strip()
+    except Exception:
+        pass
+    return default
+
+
+def regenerate_notify_audio(umbrella_root, paths, texts, voice=None):
     """子进程调 tools/gen-notify-audio.py 重合成整句 wav。返回 (ok, message)。"""
+    if not voice:
+        voice = effective_edge_voice(paths)
     try:
         import edge_tts  # noqa: F401
     except ImportError:

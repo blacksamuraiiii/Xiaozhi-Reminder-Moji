@@ -822,11 +822,13 @@ async function save(restart) {
       }
       hubSaved = true;
       lines.push("中台配置已保存" + (data.backup ? "（旧文件已备份为 " + data.backup + "）" : ""));
-      if (hub.payload.notify_hub && hub.payload.notify_hub.fixed_texts) {
+      const textsChanged = hub.payload.notify_hub && hub.payload.notify_hub.fixed_texts;
+      const voiceChanged = hub.payload.tts && hub.payload.tts.voice !== undefined;
+      if (textsChanged || voiceChanged) {
         showMsg("正在重新生成固定话术音频（约 12 秒）…", true);
-        const regen = await postJson("/api/regenerate-notify-audio", {
-          fixed_texts: hub.payload.notify_hub.fixed_texts,
-        });
+        const regenBody = {};
+        if (textsChanged) regenBody.fixed_texts = hub.payload.notify_hub.fixed_texts;
+        const regen = await postJson("/api/regenerate-notify-audio", regenBody);
         lines.push(regen.ok ? (regen.message || "音频已重新生成") : "音频生成失败：" + (regen.error || regen.message || "未知错误"));
       }
     }
