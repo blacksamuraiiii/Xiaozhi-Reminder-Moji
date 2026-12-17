@@ -257,8 +257,18 @@ async function start($) {
  * @param {(name: string, handler: Function, options?: object) => void} on
  */
 export function register(on) {
+  // 任意事件到达时顺手把巡检/心跳顶起来：重启 WorkBuddy 后（例如恢复旧会话）不一定再发 session.start。
+  const ensureStarted = async ($) => {
+    try {
+      await start($)
+    } catch (error) {
+      console.error(`${TAG} 启动失败：${errText(error)}`)
+    }
+  }
+
   // 一轮结束：语音任务（子代理或回退的主轮）在这里拿最终回答文本。
   on('turn.complete', async ($, event, next) => {
+    await ensureStarted($)
     try {
       const cur = active
       if (cur !== null && !cur.settled) {
@@ -282,6 +292,7 @@ export function register(on) {
 
   // 语音任务里不让 AskUserQuestion 挂起：拦下来让模型按最稳妥、可逆的方案继续。
   on('classic.PreToolUse', async ($, event, next) => {
+    await ensureStarted($)
     try {
       if (active !== null && !active.settled && event?.tool_name === 'AskUserQuestion') {
         console.error(`${TAG} 拦截语音任务里的提问（AskUserQuestion），让模型自行决断`)
@@ -298,6 +309,7 @@ export function register(on) {
 
   // autoApprove=false：语音任务一旦要授权就立即收尾回报，不干等中台 60 秒超时。
   on('classic.PermissionRequest', async ($, event, next) => {
+    await ensureStarted($)
     try {
       if (active !== null && !active.settled && active.autoApprove === false) {
         console.error(`${TAG} 语音任务请求授权（autoApprove=false），立即结束并回报`)
@@ -309,17 +321,21 @@ export function register(on) {
     return typeof next === 'function' ? next(event) : undefined
   })
 
-  // 会话开始：拿到 $ 能力面，起巡检定时器。
+  // 会话开始 / 恢复已有会话 / 用户在会话里发消息：都拿到 $ 能力面并确保巡检已起。
   on('session.start', async ($, event, next) => {
-    try {
-      await start($)
-    } catch (error) {
-      console.error(`${TAG} 启动失败：${errText(error)}`)
-    }
+    await ensureStarted($)
+    return typeof next === 'function' ? next(event) : undefined
+  })
+  on('session.attach', async ($, event, next) => {
+    await ensureStarted($)
+    return typeof next === 'function' ? next(event) : undefined
+  })
+  on('prompt.submit', async ($, event, next) => {
+    await ensureStarted($)
     return typeof next === 'function' ? next(event) : undefined
   })
 
-  // 会话结束：在途语音任务立即收尾，别让桥进程等到超时。
+  // 会话结束：在途语音任务立即收尾，别让桥进程等到超时；重置 booted 让下个会话可重新起巡检。
   on('session.end', async ($, event, next) => {
     try {
       if (active !== null && !active.settled) await finish($, { ok: false, error: 'WorkBuddy 会话已结束' })
@@ -331,6 +347,12 @@ export function register(on) {
         }
         timer = null
       }
+      booted = false
+      ctx = null
+      lastHeartbeatWrite = 0
+      sessionId = ''
+      // 立刻把心跳标成过期，桥不会在会话已结束时派任务
+      if (dir !== '') await writeJson($, `${dir}/${HEARTBEAT_FILE}`, { owner: OWNER, at: 0, sessionId: '' })
     } catch (error) {
       console.error(`${TAG} session.end 处理异常：${errText(error)}`)
     }
