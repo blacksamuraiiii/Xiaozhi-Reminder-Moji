@@ -1,5 +1,5 @@
 #!/bin/bash
-# Hermes hook 通知弹窗脚本（v0.7 — 三事件推小智提醒板）
+# Hermes hook 通知弹窗脚本（v0.8 — 语音桥接会话静默）
 # 读取 stdin JSON 判断是否弹窗及弹窗内容
 #
 # 用法: hook-notify.sh        ← 不再传参数，脚本自判断
@@ -20,6 +20,9 @@
 #   脸映射沿用老项目 DSH-emoji 的定案（hermes-gadget notify.py REMINDER_LOOKS）。
 # v0.7 (2026-12-07): 评审修补——jq 前置检查、JSON 用 jq 构建、按字符截断（不再
 #   用 head -c 切坏中文）、调试行移到 EVENT 之后且默认关闭、key 路径可环境变量覆盖。
+# v0.8 (2026-12-17): 小智语音呼名一次性调用（hermes_bridge 起的 `hermes chat -q ... --source tool`）
+#   全事件静默：回答由桥接自己播报，审批走 --yolo、headless 下不调 clarify，不再弹窗/推板子。
+#   环境变量传不进 hook 子进程（hook 跑在 gateway 进程），按 session_id 查 state.db 的 source 判断。
 
 STDIN=$(cat)
 
@@ -62,6 +65,27 @@ popup() {
 
 EVENT=$(jq -r '.hook_event_name // "unknown"' <<<"$STDIN")
 
+# v0.8: 判断本会话是否语音桥接一次性调用：state.db 里 sessions.source == 'tool'。
+# 只在这三类事件真正要动作前调用，不要放脚本顶层（pre_tool_call 每个工具调用都触发，
+# 每次都起 python 查库会拖慢所有工具调用）。
+is_voice_bridge_session() {
+    local sid db py
+    sid=$(jq -r '.session_id // ""' <<<"$STDIN")
+    [ -z "$sid" ] && return 1
+    db="${HERMES_HOME:-$HOME/.hermes}/state.db"
+    [ -f "$db" ] || return 1
+    py=$(command -v python3 || command -v python) || return 1
+    "$py" - "$db" "$sid" 2>/dev/null <<'PY' | grep -qx 'tool'
+import sqlite3, sys
+try:
+    con = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+    row = con.execute("select source from sessions where id=?", (sys.argv[2],)).fetchone()
+    print(row[0] if row else "")
+except Exception:
+    print("")
+PY
+}
+
 # 调试尾巴：默认关闭（以前每个 hook 都写 /tmp，无界增长且 event 字段恒空）。
 if [ -n "${XIAOZHI_HOOK_DEBUG:-}" ]; then
     printf '[%s] event=%s payload=%s\n' "$(date '+%F %T')" "$EVENT" "${STDIN:0:600}" \
@@ -90,6 +114,11 @@ case "$EVENT" in
         # 提醒内容走各自的推送路径（cron job 的 prompt 自带 curl 推送）。
         TASK_ID=$(jq -r '.extra.task_id // ""' <<<"$STDIN")
         case "$TASK_ID" in cron:*) exit 0 ;; esac
+        if is_voice_bridge_session; then
+            [ -n "${XIAOZHI_HOOK_DEBUG:-}" ] && printf '[%s] event=%s voice-session skip\n' \
+                "$(date '+%F %T')" "$EVENT" >> "${XIAOZHI_HOOK_DEBUG_LOG:-/tmp/hermes-hook-debug.log}"
+            exit 0
+        fi
         popup "Hermes 回答完成"
         notify_board excited "Hermes 任务已完成"
         ;;
@@ -100,6 +129,7 @@ case "$EVENT" in
         # 辅助 LLM 自动批准；只有真正需要人工审批（surface=cli/gateway）才弹。
         SURFACE=$(jq -r '.extra.surface // ""' <<<"$STDIN")
         [ "$SURFACE" = "smart" ] && exit 0
+        is_voice_bridge_session && exit 0
         # 命令/描述在 payload 的 extra 对象里（顶层只有 tool_name/args 等核心键）。
         # 按字符截断（.[0:120]），head -c 会把中文切成非法 UTF-8。
         CMD=$(jq -r '.extra.command // "" | .[0:120]' <<<"$STDIN")
@@ -119,6 +149,7 @@ case "$EVENT" in
     pre_tool_call)
         TOOL=$(jq -r '.tool_name // ""' <<<"$STDIN")
         if [ "$TOOL" = "clarify" ]; then
+            is_voice_bridge_session && exit 0
             popup "Hermes 需要你做选择"
             notify_board shocked "Hermes 需要你做出选择"
         fi
