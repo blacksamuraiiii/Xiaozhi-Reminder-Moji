@@ -13,6 +13,11 @@
  * 一律只写调试日志（默认关闭），绝不阻塞也不改变 WorkBuddy 的行为：
  * 本脚本永远 exit 0、不往 stdout 写任何东西。
  *
+ * 语音呼名（v0.2.0）：语音任务跑在某个 WorkBuddy 会话里时，该会话被插件模块
+ * （hooks/index.js）标记进 %TEMP%\workbuddy-voice-sessions.json；本脚本在判定之后、
+ * 推送之前先查这张表，命中就静默——板子只播中台回传的答案，不会先冒一句
+ * 「WorkBuddy任务已完成」抢播。日常手动会话不受影响。
+ *
  * 手动用法：
  *   node notify.mjs --selftest          推一条测试提醒（验证链路）
  *   node notify.mjs --explain           < event.json  只看判定结果，不推送
@@ -25,6 +30,27 @@ import https from 'node:https'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+/**
+ * 语音会话静默表（v0.2.0）。动态导入并吞掉任何加载失败：hook 是同步短进程，
+ * 绝不能因为新模块缺失/语法问题让 hook 以非 0 退出。加载不到就退化成「不静默」，
+ * 原有三事件推送照常。
+ */
+let voiceSessions = null
+try {
+  voiceSessions = await import('./voice-sessions.mjs')
+} catch {
+  voiceSessions = null
+}
+
+function inVoiceSession(sessionId) {
+  if (voiceSessions === null || typeof voiceSessions.isVoiceSession !== 'function') return false
+  try {
+    return voiceSessions.isVoiceSession(sessionId) === true
+  } catch {
+    return false
+  }
+}
 
 /** 中台日志里用来分辨是哪一路推的。 */
 const SOURCE = 'workbuddy'
@@ -51,6 +77,8 @@ function envStr(name) {
   const value = process.env[name]
   return typeof value === 'string' && value.trim() !== '' ? value.trim() : ''
 }
+
+export { envStr }
 
 function debugEnabled() {
   return envStr('WB_NOTIFY_DEBUG') === '1'
@@ -83,7 +111,7 @@ function readAuthKey(file) {
 }
 
 /** 密钥解析：WB_NOTIFY_KEY → WB_NOTIFY_KEY_FILE → 中台自家配置。 */
-function resolveKey() {
+export function resolveKey() {
   const direct = envStr('WB_NOTIFY_KEY')
   if (direct !== '') return direct
   const candidates = [envStr('WB_NOTIFY_KEY_FILE'), SIBLING_KEY_FILE].filter((f) => f !== '')
@@ -267,6 +295,17 @@ function push(kind, detail) {
   post(payload, key, Number.isFinite(timeout) && timeout > 0 ? timeout : 1500)
 }
 
+/** hook payload 里的会话 id（宿主各版本字段名略有出入，逐个兜底）。 */
+function sessionIdOf(payload) {
+  if (payload === null || typeof payload !== 'object') return ''
+  for (const key of ['session_id', 'sessionId']) {
+    const value = payload[key]
+    if (typeof value === 'string' && value.trim() !== '') return value.trim()
+  }
+  const nested = payload.session?.id
+  return typeof nested === 'string' ? nested.trim() : ''
+}
+
 async function main() {
   const argv = process.argv.slice(2)
   const flag = (name) => argv.includes(name)
@@ -282,21 +321,38 @@ async function main() {
   const payload = await readStdin()
   const kind = classify(payload)
   const detail = kind === 'question' ? questionsSummary(payload) : (payload?.tool_name ?? undefined)
+  // 语音任务所在的会话：静默，不推任何固定话术（答案由中台回传后播报）。
+  const voiceSession = kind !== null && inVoiceSession(sessionIdOf(payload))
+  const suffix = voiceSession ? '（语音会话，静默）' : ''
 
   if (flag('--explain')) {
-    process.stdout.write(`${describe(payload, kind, detail)}\n`)
+    process.stdout.write(`${describe(payload, kind, detail)}${suffix}\n`)
     process.exit(0)
   }
 
-  debug(describe(payload, kind, detail))
-  if (kind !== null) push(kind, detail)
+  debug(`${describe(payload, kind, detail)}${suffix}`)
+  if (kind !== null && !voiceSession) push(kind, detail)
 
   // 给请求一点时间出网，又不至于拖住 WorkBuddy；请求本身有 1.5 s 超时。
-  if (kind !== null) await new Promise((resolve) => setTimeout(resolve, 300))
+  if (kind !== null && !voiceSession) await new Promise((resolve) => setTimeout(resolve, 300))
   process.exit(0)
 }
 
-main().catch((error) => {
-  debug(`未捕获异常：${error?.stack ?? String(error)}`)
-  process.exit(0)
-})
+/** 只有作为 hook 命令直接执行时才跑 main；被别的模块 import 时只导出函数。 */
+const invokedDirectly = (() => {
+  const entry = process.argv[1]
+  if (typeof entry !== 'string' || entry === '') return false
+  try {
+    const self = fileURLToPath(import.meta.url)
+    return path.resolve(entry).toLowerCase() === path.resolve(self).toLowerCase()
+  } catch {
+    return false
+  }
+})()
+
+if (invokedDirectly) {
+  main().catch((error) => {
+    debug(`未捕获异常：${error?.stack ?? String(error)}`)
+    process.exit(0)
+  })
+}

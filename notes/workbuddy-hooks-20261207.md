@@ -126,3 +126,37 @@ $env:WB_NOTIFY_DEBUG=1; Get-Content "$env:TEMP\workbuddy-notify.log" -Tail 20
 
 要看 hook 到底有没有被调用，最省事的办法是挂一个「只把 stdin 追加到文件」的探针脚本，
 用绝对路径 node 去跑，然后在中台日志里对时间戳。
+
+## 7. 常驻模块（mods）与语音呼名（2026-12-17 复查，WorkBuddy 5.13.1）
+
+给语音呼名桥接做 §3.0 能力探查时的结论，省得下一个人再翻一遍：
+
+- **插件包支持 mods**：`hooks/hooks.json` 里 `"modules": ["./index.js"]`，模块导出
+  `export function register(on)`，用 `on('事件', async ($, event, next) => …)` 注册回调。
+  同一份 `hooks.json` 可以**同时**有 `hooks`（命令钩子）和 `modules`（官方内置插件
+  `subscription-gate` 就是这么写的），所以插件包路线不用拆成两个插件。
+- **mod 跑在隔离 realm**：`CBC_MODS_ISOLATE` 默认开，`import 'node:…'` 在加载期被拦截，
+  拿不到 `require/process/global`。能力全走注入的 `$`：
+  `$.fs.read/write/exists/stat`、`$.env.get('字面量名')`、`$.clock.now/sleep/every/after`、
+  `$.store.get/set`、`$.http.fetch(url, {method, headers, body})`、`$.process.run/spawn(argv)`、
+  `$.session.id/model/messages/...`、`$.prompt.submit({text, wait, origin})`、`$.agent.spawn(input)`、
+  `$.plugin.name/root`、`console.error`。契约全在
+  `resources/app.asar.unpacked/cli/builtin/mods/host-api.json`（149 个事件 + 类型声明）。
+- **没有「新建会话」API**：host-api 里没有 `session.create`，`$.prompt.submit` 只能提交到
+  当前会话，`$.agent.spawn` 在当前会话里起后台子代理（`{agentId}`，答案走 `turn.complete`
+  事件的 `answer`，`description` 即任务标题，`permissionMode: 'bypassPermissions'` 只作用于该子代理）。
+  语音任务因此以「子代理任务」落在当前活跃会话，做不到侧边栏独立会话条目。
+- **`$.agent.spawn` 输入**：`AgentSpawnInput` 必填 `tool_use_id/prompt/description/subagentType/
+  provider{plugin,tier}/parentModel/background/fork`；内置子代理类型有
+  `general-purpose/explore/plan/statusline-setup`。
+- **CLI `codebuddy -p` 不能当执行器**：桌面端登录态不落盘为 CLI 可读凭据，直接跑报
+  `Authentication required. Please use /login`（设 `WORKBUDDY_CONFIG_DIR` / `CODEBUDDY_AUTH_FILE_PATH`
+  也不行），且 headless 会话不写 `workbuddy.db` 的 `sessions` 表、不进桌面会话列表。
+- **桌面端引擎形态**：Electron 主进程 fork `WorkBuddy-app.exe --… daemon-app-server-entry.js --stdio`
+  （常驻），会话运行时在 daemon 里（`ConversationPool`），mod 随会话引擎加载/卸载；
+  `~/.workbuddy/wbipc/endpoint.json` 是主进程↔CLI 的带 ticket 的命名管道（hello+nonce+HMAC 握手），
+  不是给插件用的，别去碰。
+- **语音链路落地**：桥进程（`voice-bridge.mjs`，node 常驻、只做 HTTP 客户端、不开端口）长轮询中台，
+  任务经 `%TEMP%\workbuddy-voice-{task,result,mod}.json` 信箱交给 mod 执行；语音会话 id 写
+  `%TEMP%\workbuddy-voice-sessions.json`（5 分钟），`notify.mjs` 命中即静默。
+  离线自检 `node agent/WorkBuddy/voice-selftest.mjs`（假中台 + 假宿主，14 项）。
