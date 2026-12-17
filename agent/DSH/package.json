@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-xiaozhi-notify",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Pushes DSH approvals, questions, and completed turns to the Xiaozhi reminder board.",
+  "description": "Pushes DSH approvals, questions, and completed turns to the Xiaozhi reminder board, and runs voice-requested DSH tasks from the mid-platform long-poll queue.",
   "exports": {
     ".": "./index.js",
     "./locale/*.json": "./locale/*.json",

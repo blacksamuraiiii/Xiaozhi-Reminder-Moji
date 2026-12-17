@@ -1,10 +1,19 @@
-# 小智提醒板推送：三个事件 → 中台 POST /api/notify。
+# 小智提醒板推送：三个事件 → 中台 POST /api/notify；语音呼名 → 中台长轮询 /api/voice-task/*（同一 origin，复用 url/key）。
 # 其余设置走 index.js 里的缺省值；按需在本行 config 里覆盖，例如：
 #   url: http://127.0.0.1:8003/api/notify
 #   kind: silent            # 只出脸 + 字幕，不发声
 #   keyFile: <中台 data/.config.yaml 的绝对路径>   # 不写则自动找仓库内那份
+#   voice:
+#     enabled: true         # 关掉即不轮询语音任务（三事件照旧）
+#     waitSeconds: 20       # 长轮询等待 1–25 秒
+#     autoApprove: true     # 语音会话自动批准授权请求（只作用于该语音会话；false = 遇审批立即结束并回「需要你授权」）
+#     cwd: ''               # 语音会话工作目录；空 = 跟随正在运行/最近的普通会话，再退回进程 cwd
 - insert:
     - id: xiaozhi-notify
       name: '@local/dsh-xiaozhi-notify'
       config:
         enabled: true
+        voice:
+          enabled: true
+          waitSeconds: 20
+          autoApprove: true
