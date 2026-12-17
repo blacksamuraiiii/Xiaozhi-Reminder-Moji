@@ -30,6 +30,7 @@ const HEARTBEAT_FILE = 'workbuddy-voice-mod.json'
 const TASK_FILE = 'workbuddy-voice-task.json'
 const RESULT_FILE = 'workbuddy-voice-result.json'
 const SESSIONS_FILE = 'workbuddy-voice-sessions.json'
+const ERROR_FILE = 'workbuddy-voice-error.json'
 
 /** 本模块实例的租约标识：同一台机器多个会话引擎都加载插件时，只有租约持有者干活。 */
 const OWNER = `mod-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`
@@ -74,6 +75,19 @@ async function writeJson($, file, value) {
     await $.fs.write(file, JSON.stringify(value))
   } catch (error) {
     console.error(`${TAG} 写状态文件失败（${file.split(/[\\/]/).pop()}）：${errText(error)}`)
+  }
+}
+
+/** 诊断尾巴：同时写 console.error 与 %TEMP%\\workbuddy-voice-error.json（宿主不采集 console 时还能取证）。 */
+async function noteError($, message) {
+  const text = `${new Date().toISOString()} ${String(message).slice(0, 600)}`
+  console.error(`${TAG} ${text}`)
+  if (dir !== '') {
+    try {
+      await writeJson($, `${dir}/${ERROR_FILE}`, { at: Date.now(), text })
+    } catch {
+      // 忽略
+    }
   }
 }
 
@@ -155,7 +169,7 @@ async function runTask($, task) {
       ...(autoApprove ? { permissionMode: 'bypassPermissions' } : {}),
     })
   } catch (error) {
-    console.error(`${TAG} agent.spawn 调用失败：${errText(error)}`)
+    await noteError($, `agent.spawn 调用失败：${errText(error)}`)
   }
 
   if (spawn && typeof spawn.agentId === 'string' && spawn.agentId !== '') {
@@ -165,7 +179,7 @@ async function runTask($, task) {
   }
 
   const deny = spawn && typeof spawn.deny === 'string' ? spawn.deny : ''
-  console.error(`${TAG} 后台子代理不可用${deny === '' ? '' : `（${deny}）`}，回退为当前会话提交一轮`)
+  await noteError($, `后台子代理不可用${deny === '' ? '（未返回 agentId）' : `（deny: ${deny}）`}，回退为当前会话提交一轮`)
 
   try {
     active.mode = 'prompt'
@@ -175,7 +189,7 @@ async function runTask($, task) {
       origin: { kind: 'plugin', name: ctx.name },
     })
   } catch (error) {
-    console.error(`${TAG} prompt.submit 调用失败：${errText(error)}`)
+    await noteError($, `prompt.submit 调用失败：${errText(error)}`)
     await finish($, { ok: false, error: 'WorkBuddy 无法执行语音任务' })
   }
 }
@@ -224,7 +238,7 @@ async function tick() {
     if (Number.isFinite(Number(task.deadlineAt)) && now >= Number(task.deadlineAt)) return
     await runTask($, task)
   } catch (error) {
-    console.error(`${TAG} 巡检异常：${errText(error)}`)
+    await noteError($, `巡检异常：${errText(error)}`)
   } finally {
     ticking = false
   }
