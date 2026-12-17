@@ -167,3 +167,26 @@ WorkBuddy 的插件运行形态可能不止一种；先确认你宿主真实可�
 ---
 
 （撰写：Hermes Agent，2026-12-17；参照 Hermes 语音呼名 v0 与 DSH 语音呼名 v0 的落地经验；契约端点同 DSH：`/api/voice-task/next`、`/api/voice-task/reply`，source 改 `workbuddy`）
+
+## 8. 联调阻塞记录：插件模块无法发起 WorkBuddy 一轮（2026-12-17 实测）
+
+现象（2026-12-17 16:16 / 16:25 两次真机）：
+- 中台日志：`呼名 wb` → `语音任务已登记 source=workbuddy` → `语音任务已被取走 source=workbuddy` → 同一秒 `语音任务已回传 ok=False` → `wb 任务失败: WorkBuddy 无法执行语音任务`。
+- 板子播「WorkBuddy 没回话，稍后再试一次」。
+- 诊断文件 `%TEMP%\workbuddy-voice-error.json`（插件 `noteError` 写入）：
+  `prompt.submit 调用失败：workbuddy-xiaozhi-notify: $.prompt.submit is unavailable: the host did not wire this capability`
+  前置的 `$.agent.spawn` 同样未返回 agentId（同一原因：capability 未接）。
+
+定位：
+- 能用的：`$.fs.read/write`、`$.env.get`、`$.clock.every`、`$.session.id`（心跳、任务信箱、语音会话静默表都正常）；桥 `voice-bridge.mjs` 长轮询正常，能取任务/回传。
+- 不能用的：`$.agent.spawn`、`$.prompt.submit`。查看 WorkBuddy 5.13.1 桌面端实际运行的 `resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs`：CLI host 给 mods 挂的 host bindings 没有接 agent / prompt 这两个服务（`host-api.json` 文档里有，但这个进程没 wiring），所以运行期返回上面那句 deny。
+- 因此自带的 `voice-selftest.mjs`（假宿主把 `agent.spawn`/`prompt.submit` 都接上了）通过，不能代表真宿主可用。
+
+需要 WorkBuddy 侧解决（保持中台契约、三事件、静默与 60s 限制不变）：
+找一条**在当前 WorkBuddy 5.13.1 真宿主里确实能发起一轮并拿到最终回答**的入口，满足：能提交 `task.text`、拿到最终文本与会话 id、语音会话不触发 Stop/审批/选择推送、≤60s、不开监听端口、不改日常会话行为。候选方向（先查证再改，别再以假宿主自检当验收）：
+1. 其它已 wiring 的宿主能力能否发起一轮（例如 `$.session.append` / `$.session.send` / `$.prompt.*` 中真有接的部分 / command / tool.call / ui / mcp 等）；
+2. Mods（Web UI Creator 侧）宿主 bindings 是否完整（agent.spawn/prompt.submit 可能只在那边 wired）；把执行端迁到那边；
+3. WorkBuddy 自带 CLI：`resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs` 支持 `-p/--print --output-format text -y` 等（等同 Claude Code 无头），但直接运行提示 `Authentication required. Please use /login command to sign in`——查能否用桌面端登录态/环境变量/内部 API 调通；
+4. 桌面端本地 HTTP/REST/ACP 入口提交任务。
+
+诊断与状态文件：`%TEMP%\workbuddy-voice-mod.json`（心跳）、`workbuddy-voice-error.json`（插件错误）、`workbuddy-voice.log`（桥日志，需 `WB_NOTIFY_DEBUG=1`）、`workbuddy-voice-task.json` / `workbuddy-voice-result.json`（信箱）。
