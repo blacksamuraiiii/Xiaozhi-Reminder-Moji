@@ -1,7 +1,7 @@
 {
   "name": "workbuddy-xiaozhi-notify",
   "description": "Pushes WorkBuddy permission prompts, questions, and completed turns to the Xiaozhi reminder board, and answers voice tasks (\"问一下 WorkBuddy …\") inside WorkBuddy via the session model (falls back to a real turn when the host wires agent.spawn/prompt.submit).",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "author": {
     "name": "blacksamurai"
   },

@@ -123,7 +123,7 @@ echo '{"hook_event_name":"SubagentStop"}' | node agent\WorkBuddy\notify.mjs --ex
 > `$.prompt.submit`（调用返回 `the host did not wire this capability`），v0.2.0 的真机联调因此
 > 失败。v0.3.0 改为自动分层：先探测真实 turn（`$.agent.spawn` 后台子任务，宿主哪天接上就自动
 > 恢复带工具的真实子任务），宿主拒绝时改用真宿主实际接了的 **`$.model.complete`**（会话自己的模型与
-> 登录态、单次无工具补全）直接问答。v0.3.1 起不再回退 `$.prompt.submit`（避免主轮被认领/整会话静音），
+> 登录态、单次无工具补全）直接问答。v0.3.2 起不再回退 `$.prompt.submit`（避免主轮被认领/整会话静音），
 > 心跳租约/启动/`--check`/`--once` 的评审问题一并修正。详见下文「宿主能力调研结论」与「限制与风险」。
 
 ### 链路
