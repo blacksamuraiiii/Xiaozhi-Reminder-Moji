@@ -20,10 +20,11 @@
  * 单次补全、无工具、不走会话 turn → 不触发 Stop 等 hook）。
  *
  * 因此执行策略是「自动分层」：
- *   A. 先按老路线试一次真实 turn（`$.agent.spawn` → 回退 `$.prompt.submit`）；
- *      宿主哪天把这两个能力接到 functional hooks 宿主上，语音任务就自动恢复「带工具的真实会话」
- *      （此时才需要标记语音会话静默）。
- *   B. 宿主拒绝时锁定本次会话不再试，改用 `$.model.complete` 直接问答（当前 5.13.1 真宿主可用）：
+ *   A. 先按老路线试一次真实 turn（`$.agent.spawn` 后台子任务）；宿主哪天把 `agent.spawn`
+ *      接到 functional hooks 宿主上，语音任务就自动恢复「带工具的真实会话」。
+ *   （不再回退 `$.prompt.submit`：它会把任务塞进当前会话主轮，任意主轮完成都可能被认领成
+ *      语音答案、还会整会话静音误伤用户——muse 评审 Major，2026-12-18 移除。）
+ *   B. 宿主拒绝时锁定本次会话不再试，改用 `$.model.complete` 直接问答（当前 5.13.1/5.13.2 真宿主可用）：
  *      工具型任务（读写文件/发消息等）做不了，由系统提示如实说明需在电脑上打开 WorkBuddy。
  *
  * 隔离 realm 红线（与官方内置 mod subscription-gate 一致）：生产加载走隔离通道，
@@ -36,8 +37,7 @@
 
 const TAG = '[xiaozhi-voice]'
 const TICK_MS = 400
-const LEASE_MS = 3000
-const SESSION_TTL_MS = 5 * 60 * 1000
+const LEASE_MS = 8000
 const HEARTBEAT_FILE = 'workbuddy-voice-mod.json'
 const TASK_FILE = 'workbuddy-voice-task.json'
 const RESULT_FILE = 'workbuddy-voice-result.json'
@@ -198,7 +198,7 @@ async function runWithModel($, task) {
 async function runTask($, task) {
   const now = Date.now()
   const sid = sessionId || (await safeSessionId($))
-  const autoApprove = task.autoApprove !== false
+  const autoApprove = task.autoApprove === true
   const deadlineAt = Number.isFinite(Number(task.deadlineAt)) ? Number(task.deadlineAt) : now + 55_000
   active = {
     taskId: task.id,
@@ -242,31 +242,19 @@ async function runTask($, task) {
     if (spawn && typeof spawn.agentId === 'string' && spawn.agentId !== '') {
       turnWired = true
       active.agentId = spawn.agentId
-      await markSession($, sid, now + SESSION_TTL_MS)
+      // 静默窗口只到本次任务截止（≤55s），不再整会话长静默（muse 评审 Major）
+      await markSession($, sid, Math.max(now + 1000, deadlineAt))
       console.error(`${TAG} 任务 ${task.id.slice(0, 8)} 已交给后台子任务「${title}」（agent=${spawn.agentId}）`)
       return
     }
 
     const deny = spawn && typeof spawn.deny === 'string' ? spawn.deny : ''
     const spawnReason = spawnErr !== '' ? spawnErr : (deny !== '' ? deny : '未返回 agentId')
-    if (turnWired === null) await noteError($, `后台子代理不可用（${spawnReason}），尝试回退为当前会话提交一轮`)
-
-    try {
-      active.mode = 'prompt'
-      await $.prompt.submit({
-        text: String(task.text),
-        wait: false,
-        origin: { kind: 'plugin', name: ctx.name },
-      })
-      turnWired = true
-      await markSession($, sid, now + SESSION_TTL_MS)
-      return
-    } catch (error) {
-      const submitErr = errText(error)
-      if (turnWired === null) {
-        turnWired = false
-        await noteError($, `prompt.submit 调用失败：${submitErr}`)
-      }
+    if (turnWired === null) {
+      // 宿主未接 agent.spawn：锁定不再试真实 turn；也不再回退 prompt.submit
+      // （会把任务塞进当前会话主轮，任意主轮完成都可能被认领成语音答案，静音也会误伤用户）。
+      turnWired = false
+      await noteError($, `后台子代理不可用（${spawnReason}），改用会话模型补全（model.complete）`)
     }
   }
 
@@ -316,7 +304,15 @@ async function tick() {
     if (typeof task.text !== 'string' || task.text.trim() === '') return
     lastTaskId = task.id
     if (Number.isFinite(Number(task.deadlineAt)) && now >= Number(task.deadlineAt)) return
-    await runTask($, task)
+    // 后台跑，不 await：模型补全可能耗时数秒，await 会卡住巡检导致心跳停写、别的实例接管并重复执行
+    Promise.resolve(runTask($, task)).catch(async (error) => {
+      await noteError($, `语音任务执行异常：${errText(error)}`)
+      try {
+        await finish($, { ok: false, error: '语音任务执行失败' })
+      } catch {
+        // 忽略
+      }
+    })
   } catch (error) {
     await noteError($, `巡检异常：${errText(error)}`)
   } finally {
@@ -327,22 +323,30 @@ async function tick() {
 async function start($) {
   if (booted) return
   booted = true
-  const temp = await $.env.get('TEMP')
-  const tmp = await $.env.get('TMP')
-  dir = typeof temp === 'string' && temp.trim() !== ''
-    ? temp.trim().replace(/[\\/]+$/, '')
-    : (typeof tmp === 'string' && tmp.trim() !== ''
-        ? tmp.trim().replace(/[\\/]+$/, '')
-        : `${$.plugin.root}/.voice-state`)
-  ctx = { $, name: typeof $.plugin?.name === 'string' ? $.plugin.name : 'workbuddy-xiaozhi-notify' }
-  sessionId = await safeSessionId($)
-  console.error(`${TAG} 插件模块已加载（会话 ${sessionId.slice(0, 8) || '未知'}，状态目录 ${dir}）`)
   try {
-    timer = $.clock.every(TICK_MS, () => {
-      void tick()
-    })
+    const temp = await $.env.get('TEMP')
+    const tmp = await $.env.get('TMP')
+    dir = typeof temp === 'string' && temp.trim() !== ''
+      ? temp.trim().replace(/[\\/]+$/, '')
+      : (typeof tmp === 'string' && tmp.trim() !== ''
+          ? tmp.trim().replace(/[\\/]+$/, '')
+          : `${$.plugin.root}/.voice-state`)
+    ctx = { $, name: typeof $.plugin?.name === 'string' ? $.plugin.name : 'workbuddy-xiaozhi-notify' }
+    sessionId = await safeSessionId($)
+    console.error(`${TAG} 插件模块已加载（会话 ${sessionId.slice(0, 8) || '未知'}，状态目录 ${dir}）`)
+    try {
+      timer = $.clock.every(TICK_MS, () => {
+        void tick()
+      })
+    } catch (error) {
+      console.error(`${TAG} 启动巡检定时器失败：${errText(error)}`)
+      throw error
+    }
   } catch (error) {
-    console.error(`${TAG} 启动巡检定时器失败：${errText(error)}`)
+    // 启动失败必须复位 booted，否则再也不会重试（muse 评审 Major：永久卡死）
+    booted = false
+    ctx = null
+    throw error
   }
 }
 
@@ -355,6 +359,13 @@ export function register(on) {
   const ensureStarted = async ($) => {
     try {
       await start($)
+      if (ctx !== null) {
+        // attach/新事件带来的 $ 与 sessionId 可能已变：始终用最新能力面与当前会话 id，
+        // 避免 heartbeat.sessionId / markSession 用成旧会话（muse 评审 Major）。
+        ctx.$ = $
+        const fresh = await safeSessionId($)
+        if (fresh !== '' && fresh !== sessionId) sessionId = fresh
+      }
     } catch (error) {
       console.error(`${TAG} 启动失败：${errText(error)}`)
     }
@@ -367,8 +378,7 @@ export function register(on) {
       const cur = active
       if (cur !== null && !cur.settled && cur.mode !== 'model') {
         const isVoiceAgent = cur.mode === 'agent' && cur.agentId !== '' && event?.agentId === cur.agentId
-        const isFallbackTurn = cur.mode === 'prompt' && !event?.agentId
-        if (isVoiceAgent || isFallbackTurn) {
+        if (isVoiceAgent) {
           if (event?.isAborted === true || event?.reason === 'refusal') {
             await finish($, { ok: false, error: 'WorkBuddy 中止了这轮任务' })
           } else {

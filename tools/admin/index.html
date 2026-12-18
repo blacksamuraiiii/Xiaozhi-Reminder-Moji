@@ -823,7 +823,8 @@ async function save(restart) {
       hubSaved = true;
       lines.push("中台配置已保存" + (data.backup ? "（旧文件已备份为 " + data.backup + "）" : ""));
       const textsChanged = hub.payload.notify_hub && hub.payload.notify_hub.fixed_texts;
-      const voiceChanged = hub.payload.tts && hub.payload.tts.voice !== undefined;
+      const voiceChanged = (hub.payload.tts && hub.payload.tts.voice !== undefined) ||
+        (hub.payload.selected_module && hub.payload.selected_module.TTS !== undefined);
       if (textsChanged || voiceChanged) {
         showMsg("正在重新生成固定话术音频（约 12 秒）…", true);
         const regenBody = {};

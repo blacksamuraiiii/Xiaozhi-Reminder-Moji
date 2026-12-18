@@ -89,7 +89,7 @@ echo '{"hook_event_name":"SubagentStop"}' | node agent\WorkBuddy\notify.mjs --ex
 | `WB_VOICE_ENABLED` | `1` | `0` 关掉语音任务客户端（不发任何取任务请求，三事件不受影响） |
 | `WB_VOICE_BASE_URL` | 空 | 直接指定中台 origin；空则取 `WB_NOTIFY_URL` 的 origin |
 | `WB_VOICE_WAIT_SECONDS` | `20` | 长轮询挂起秒数，夹到 1–25 |
-| `WB_VOICE_AUTO_APPROVE` | `1` | `1` 语音任务自动放行审批（只作用于语音子任务）；`0` 遇审批立即回「需要你授权」 |
+| `WB_VOICE_AUTO_APPROVE` | `0` | `1` 语音任务自动放行审批（只作用于语音子任务）；默认关，`0` 遇审批立即回「需要你授权」 |
 | `WB_VOICE_BUDGET_MS` | `55000` | 单条语音任务自保预算（扣掉 `created_ms` 已过去的时间） |
 | `WB_VOICE_STATE_DIR` | `%TEMP%` | 桥↔插件模块的信箱/心跳/单实例锁目录 |
 | `WB_VOICE_SESSIONS_FILE` | `%TEMP%\workbuddy-voice-sessions.json` | 语音会话静默表路径（hook 与插件模块共用） |
@@ -121,9 +121,10 @@ echo '{"hook_event_name":"SubagentStop"}' | node agent\WorkBuddy\notify.mjs --ex
 > **v0.3.0 变更（真宿主适配）**：WorkBuddy 5.13.1 桌面端把插件 `hooks.json` 的 `modules` 跑在
 > 内嵌 agent-harness 的 **functional hooks 宿主**里，该宿主**没有接** `$.agent.spawn` /
 > `$.prompt.submit`（调用返回 `the host did not wire this capability`），v0.2.0 的真机联调因此
-> 失败。v0.3.0 改为自动分层：先探测真实 turn（`$.agent.spawn`→`$.prompt.submit`，宿主哪天接上就自动
+> 失败。v0.3.0 改为自动分层：先探测真实 turn（`$.agent.spawn` 后台子任务，宿主哪天接上就自动
 > 恢复带工具的真实子任务），宿主拒绝时改用真宿主实际接了的 **`$.model.complete`**（会话自己的模型与
-> 登录态、单次无工具补全）直接问答。详见下文「宿主能力调研结论」与「限制与风险」。
+> 登录态、单次无工具补全）直接问答。v0.3.1 起不再回退 `$.prompt.submit`（避免主轮被认领/整会话静音），
+> 心跳租约/启动/`--check`/`--once` 的评审问题一并修正。详见下文「宿主能力调研结论」与「限制与风险」。
 
 ### 链路
 
@@ -135,7 +136,7 @@ echo '{"hook_event_name":"SubagentStop"}' | node agent\WorkBuddy\notify.mjs --ex
    │                                                       │ 写 %TEMP%\workbuddy-voice-task.json
    │                                                       ▼
    │                                       WorkBuddy 插件模块 hooks/index.js（宿主常驻 mods）
-   │                                         ├─ A. 真实 turn（若宿主接了 agent.spawn/prompt.submit）
+   │                                         ├─ A. 真实 turn（若宿主接了 agent.spawn）
    │                                         │    $.agent.spawn 后台子任务「语音：现在几点」→ turn.complete
    │                                         └─ B. 宿主未接 → $.model.complete（带当前时间+语音提示的系统提示）
    │                                                       ▼
@@ -178,7 +179,7 @@ echo '{"hook_event_name":"SubagentStop"}' | node agent\WorkBuddy\notify.mjs --ex
 | `notify.mjs` | 三事件 hook（v0.1.0 原样）+ 语音会话静默过滤 |
 | `voice-sessions.mjs` | 语音会话静默表（读/写/过期/清理）与标题 `语音：…` |
 | `voice-bridge.mjs` | 常驻桥：长轮询取任务、退避重连、超时自保、文件信箱执行、回传、单实例锁；`--check` / `--once` / `--stop` |
-| `hooks/index.js` | WorkBuddy 插件模块（mods）：巡检信箱；A 路真实 turn（`$.agent.spawn`→`turn.complete`，回退 `$.prompt.submit`，含语音会话标记、`AskUserQuestion` 拦截、`autoApprove=false` 遇审批立即收尾）；宿主未接时 B 路 `$.model.complete` 问答（系统提示带当前时间与语音要求）；每实例只探测一次宿主是否接了 A 路 |
+| `hooks/index.js` | WorkBuddy 插件模块（mods）：巡检信箱；A 路真实 turn（`$.agent.spawn`→`turn.complete`，含语音会话标记（只到任务截止）、`AskUserQuestion` 拦截、审批兜底）；宿主未接时 B 路 `$.model.complete` 问答（系统提示带当前时间与语音要求）；每实例只探测一次宿主是否接了 A 路 |
 | `hooks/hooks.json` | 三事件命令 hook（插件包路线）+ `"modules": ["./index.js"]` |
 | `install.mjs` | 原参数不变；新增 `--with-voice`（写登录自启隐藏启动器并立即拉起桥进程）、`--uninstall` 顺带停桥删自启 |
 | `voice-selftest.mjs` | 离线自检（假中台 + 假宿主，含「真宿主未接 agent/prompt → model.complete 兜底」用例），`node agent/WorkBuddy/voice-selftest.mjs` |
@@ -213,7 +214,7 @@ $env:WB_NOTIFY_DEBUG=1; node agent\WorkBuddy\voice-bridge.mjs
 
 **当前真宿主（functional hooks）下不产生新会话/子代理条目**：语音问答走 `$.model.complete`，
 只做一次模型补全、不落盘成会话。排查看 `%TEMP%\workbuddy-voice.log`、`workbuddy-voice-result.json`
-与 `workbuddy-voice-error.json`（首次探测到宿主未接 A 路时会留一条 `prompt.submit 调用失败…` 诊断；
+与 `workbuddy-voice-error.json`（首次探测到宿主未接 A 路时会留一条 `后台子代理不可用…` 诊断；
 之后同一会话不再重复探测，也不重复写错误）。
 若未来 WorkBuddy 把 `agent.spawn`/`prompt.submit` 接到 functional hooks 宿主，A 路自动生效，
 语音任务会以「后台子代理任务」出现在当前活跃会话里，标题 `语音：现在几点`（与 v0.2.0 README 描述一致）。
@@ -226,15 +227,15 @@ $env:WB_NOTIFY_DEBUG=1; node agent\WorkBuddy\voice-bridge.mjs
 - **没有独立会话条目 / 不落盘**：见上；宿主后续开放新建会话或接上 A 路能力后，按 `runTask` 自动切换。
 - **静默窗口（仅 A 路）**：A 路真实 turn 执行期间（≤55 秒）宿主会话被标记为语音会话，这期间该会话里
   **用户自己**的 Stop/审批提醒也会被静音；B 路不标记、无此副作用。
-- **autoApprove 风险（仅 A 路）**：`WB_VOICE_AUTO_APPROVE=1`（默认）时 A 路语音子任务以
+- **autoApprove 风险（仅 A 路）**：`WB_VOICE_AUTO_APPROVE=1`（默认关）时 A 路语音子任务以
   `bypassPermissions` 运行——能对着板子麦克风说话的人即可让 WorkBuddy 执行工具操作（与 Hermes
-  `--yolo`、DSH 语音作用域放行同类）；B 路无工具，不涉及审批。设 `0` 时 A 路遇审批立即回
+  `--yolo`、DSH 语音作用域放行同类）；B 路无工具，不涉及审批。默认（`0`）时 A 路遇审批立即回
   `ok:false, error:"需要你授权，请到电脑上确认"`，不干等 60 秒。
 - **提问不挂起（仅 A 路）**：A 路语音任务里的 `AskUserQuestion` 被 `classic.PreToolUse` 拦下并回 `deny` + 指引。
 - **时间边界**：中台等待 60 秒；桥自保 55 秒（扣 `created_ms` 已过去的时间）；一次一条不并发；
   回传 404 只记一行日志不重试（宁可漏不重）。B 路单次补全通常数秒；超时由巡检定时器兜底回报「超时」。
 - **多会话引擎**：同一台机器多个 WorkBuddy 会话引擎都加载插件时，靠 `workbuddy-voice-mod.json`
-  的 3 秒租约只让一个干活；桥进程另有单实例锁。
+  的 8 秒租约只让一个干活；`runTask` 后台执行不阻塞巡检心跳；桥进程另有单实例锁（`--once` 也取锁）。
 - **未实测项**：B 路在真宿主下的实际回答质量/耗时需重载插件后真机验收（离线自检只验证协议与回退逻辑）；
   桌面端对后台子代理是否有系统级通知（A 路，未发现可过滤钩子）。
 - **WorkBuddy 没开 / 没有活跃会话**：桥进程仍会取任务，但心跳不可用时立即回 `ok:false`，不让板子干等 60 秒：

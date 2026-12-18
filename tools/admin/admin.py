@@ -176,16 +176,30 @@ def resolve_fixed_texts(paths, partial):
 
 
 def effective_edge_voice(paths, default="zh-CN-XiaoxiaoNeural"):
-    """取生效配置里的 EdgeTTS 音色；固定话术缓存音频必须与当前音色一致。"""
+    """取生效配置里的 EdgeTTS 音色；固定话术缓存音频必须与当前音色一致。
+
+    只有选中的 TTS provider 是 EdgeTTS 时才有 Edge 音色可跟；选了别的 provider
+    就回落默认 Edge 音色——不能把别家 provider 的 voice 当 Edge 音色用（muse 评审 Major）。
+    """
     try:
         cfg = load_effective_config(paths)
         tts_name = ((cfg.get("selected_module") or {}).get("TTS")) or "EdgeTTS"
-        voice = ((cfg.get("TTS") or {}).get(tts_name) or {}).get("voice")
+        if tts_name != "EdgeTTS":
+            return default
+        voice = ((cfg.get("TTS") or {}).get("EdgeTTS") or {}).get("voice")
         if isinstance(voice, str) and voice.strip():
             return voice.strip()
     except Exception:
         pass
     return default
+
+
+def _selected_tts_provider(paths) -> str:
+    try:
+        cfg = load_effective_config(paths)
+        return str((cfg.get("selected_module") or {}).get("TTS") or "EdgeTTS")
+    except Exception:
+        return "EdgeTTS"
 
 
 def regenerate_notify_audio(umbrella_root, paths, texts, voice=None):
@@ -217,7 +231,12 @@ def regenerate_notify_audio(umbrella_root, paths, texts, voice=None):
         detail = (proc.stderr or proc.stdout or "").strip()
         return False, f"合成失败：{detail[-400:]}"
     made = sum(1 for line in (proc.stdout or "").splitlines() if line.startswith("ok "))
-    return True, f"已重新生成 {made} 条音频"
+    message = f"已重新生成 {made} 条音频"
+    provider = _selected_tts_provider(paths)
+    if provider != "EdgeTTS":
+        # 固定话术缓存始终由 EdgeTTS 合成；当前选的是别家 TTS 时说明白了，别让人以为跟了别家音色
+        message += f"（当前 TTS provider 为 {provider}，固定话术仍用 EdgeTTS 音色 {voice}）"
+    return True, message
 
 
 def validate_fixed_texts(texts):

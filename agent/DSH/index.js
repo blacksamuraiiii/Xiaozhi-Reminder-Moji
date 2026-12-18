@@ -65,7 +65,7 @@ const DEFAULTS = {
   voice: {
     enabled: true,
     waitSeconds: 20,
-    autoApprove: true,
+    autoApprove: false,
     cwd: '',
   },
 }
@@ -98,7 +98,7 @@ function resolveSettings(config) {
       waitSeconds: Number.isFinite(waitSeconds)
         ? Math.min(25, Math.max(1, Math.round(waitSeconds)))
         : DEFAULTS.voice.waitSeconds,
-      autoApprove: voiceRaw.autoApprove !== false,
+      autoApprove: voiceRaw.autoApprove === true,
       cwd: typeof voiceRaw.cwd === 'string' ? voiceRaw.cwd.trim() : DEFAULTS.voice.cwd,
     },
   }
@@ -451,7 +451,7 @@ function startVoiceClient(ctx, settings, keyState, log, voiceState) {
   }
   voiceState.onEvent = onSessionEvent
 
-  /** 回传最终回答；失败只记一行日志，不重试已取到的任务。 */
+  /** 回传最终回答：网络/5xx 最多重试 3 次；404/4xx 不重试（中台已丢弃或拒绝）。 */
   async function postReply(taskId, result) {
     const tag = `任务 ${taskId.slice(0, 8)}`
     const key = resolveKey(settings, keyState)
@@ -469,17 +469,27 @@ function startVoiceClient(ctx, settings, keyState, log, voiceState) {
       const error = String(result.error ?? '').trim().slice(0, 300) || '语音任务未完成'
       payload = { id: taskId, ok: false, error }
     }
-    try {
-      const res = await requestJson(replyUrl, 'POST', key, payload, VOICE_REPLY_TIMEOUT_MS)
-      if (res.status === 200 && res.body?.ok === true) {
-        log.info(`${tag} 已回传（ok=${payload.ok}${payload.ok ? `，${payload.text.length} 字` : `，${payload.error}`}）`)
-      } else {
+    let lastProblem = ''
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        const res = await requestJson(replyUrl, 'POST', key, payload, VOICE_REPLY_TIMEOUT_MS)
+        if (res.status === 200 && res.body?.ok === true) {
+          log.info(`${tag} 已回传（ok=${payload.ok}${payload.ok ? `，${payload.text.length} 字` : `，${payload.error}`}）`)
+          return
+        }
         const detail = res.body?.error ?? res.raw ?? ''
-        log.warn(`${tag} 回传失败（HTTP ${res.status}）：${detail}`)
+        if (res.status >= 400 && res.status < 500) {
+          // 404=中台已超时丢弃；其它 4xx 重试也无用
+          log.warn(`${tag} 回传失败（HTTP ${res.status}，不重试）：${detail}`)
+          return
+        }
+        lastProblem = `HTTP ${res.status}：${detail}`
+      } catch (error) {
+        lastProblem = errorText(error)
       }
-    } catch (error) {
-      log.warn(`${tag} 回传失败（不重试）：${errorText(error)}`)
+      if (attempt < 3) await sleep(400 * attempt)
     }
+    log.warn(`${tag} 回传失败（已重试 3 次）：${lastProblem}`)
   }
 
   /** 在 DSH 内执行一条语音任务：独立会话 + 一次 followup + 等本轮结束。 */
@@ -508,6 +518,18 @@ function startVoiceClient(ctx, settings, keyState, log, voiceState) {
     let handle = null
     let timer = null
     let result
+    let timedOut = false
+    let timeoutReject = null
+    // 预算从任务开始就计时（含 createSession/setup），别等会话建好才开始（muse 评审 Major）
+    const budgetGuard = new Promise((_, reject) => { timeoutReject = reject })
+    budgetGuard.catch(() => {})
+    timer = setTimeout(() => {
+      if (settled) return
+      timedOut = true
+      log.warn(`${tag} 超过约 ${Math.round(budgetMs / 1000)} 秒仍未结束，中止本轮并回传超时`)
+      finish({ ok: false, error: '超时' })
+      timeoutReject?.(new Error('voice task budget exceeded'))
+    }, budgetMs)
     try {
       const presets = ctx.get('agentPresets')
       const defaults = ctx.get('agentDefaultModel')
@@ -543,12 +565,14 @@ function startVoiceClient(ctx, settings, keyState, log, voiceState) {
           await presets.mount(agentCtx, resolved.id)
         }
       }
-      handle = await ctx.agents.create({
+      const creating = ctx.agents.create({
         sessionId,
         ...(agentOptions === undefined ? {} : { agentOptions }),
         meta: { cwd },
         setup,
       })
+      creating.catch(() => {})
+      handle = await Promise.race([creating, budgetGuard])
       if (stopped) throw new Error('插件已停用')
       const agent = handle.agent
       // 宿主若没有沿用请求里的 sessionId，按它实际分配的 id 改标记（否则语音会话会被当成普通会话推「已完成」）
@@ -572,17 +596,14 @@ function startVoiceClient(ctx, settings, keyState, log, voiceState) {
           log.warn(`${tag} 调整语音会话审批策略失败：${errorText(error)}`)
         }
       }
-      timer = setTimeout(() => {
-        if (settled) return
-        log.warn(`${tag} 超过约 ${Math.round(budgetMs / 1000)} 秒仍未结束，中止本轮并回传超时`)
-        finish({ ok: false, error: '超时' })
-      }, budgetMs)
       agent.followup(createTextUserMessage(String(task.text)))
       log.info(`${tag} 已提交到会话 ${sessionId}，等待本轮结束`)
       result = await outcomePromise
     } catch (error) {
       if (stopped) {
         result = { ok: false, error: '插件已停用' }
+      } else if (timedOut) {
+        result = { ok: false, error: '超时' }
       } else {
         log.warn(`${tag} 执行失败：${errorText(error)}`)
         result = { ok: false, error: '语音会话执行失败' }
@@ -605,7 +626,10 @@ function startVoiceClient(ctx, settings, keyState, log, voiceState) {
     sessions.delete(current.sessionId)
     if (handle !== null) {
       try {
-        await handle.dispose()
+        const disposing = Promise.resolve(handle.dispose())
+        disposing.catch(() => {})
+        const done = await Promise.race([disposing.then(() => true), sleep(3000).then(() => false)])
+        if (!done) log.warn(`${tag} 清理会话超时（3 秒），不再等待`)
       } catch (error) {
         log.warn(`${tag} 清理会话失败：${errorText(error)}`)
       }

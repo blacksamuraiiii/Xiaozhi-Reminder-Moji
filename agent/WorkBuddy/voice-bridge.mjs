@@ -79,7 +79,7 @@ export function readConfig(env = process.env) {
   const debug = envStr(env, 'WB_NOTIFY_DEBUG') === '1'
   return {
     enabled: envFlag(env, 'WB_VOICE_ENABLED', true),
-    autoApprove: envFlag(env, 'WB_VOICE_AUTO_APPROVE', true),
+    autoApprove: envFlag(env, 'WB_VOICE_AUTO_APPROVE', false),
     origin,
     waitSeconds,
     budgetMs,
@@ -604,13 +604,15 @@ async function main() {
     ]
     process.stdout.write(`${lines.join('\n')}\n`)
     if (key === '') return
+    // 自检绝不能碰真正的 source：带 wait=0 的 /next 请求如果带真实 source 会把待取任务 claim 走
+    // （muse 评审 Major：--check 吞任务）。用一个合成 source 探测接口是否在、鉴权是否通。
     const probe = new URL('/api/voice-task/next', config.origin)
-    probe.searchParams.set('source', SOURCE)
-    probe.searchParams.set('wait', '1')
+    probe.searchParams.set('source', 'voice-bridge-check-probe')
+    probe.searchParams.set('wait', '0')
     try {
       const res = await requestJson(probe, { headers: { 'X-Notify-Key': key }, timeoutMs: 5000 })
       const detail = res.status === 200 && res.body?.ok === true
-        ? `task=${res.body.task === null ? 'null' : '有任务'}`
+        ? 'HTTP 200（鉴权通，未触碰 workbuddy 队列）'
         : (res.body?.error ?? res.raw ?? '')
       process.stdout.write(`  取任务探测  : HTTP ${res.status} ${detail}\n`)
       if (res.status === 404) process.stdout.write('  提示        : 中台可能还是旧代码，没有 /api/voice-task/next\n')
@@ -621,9 +623,20 @@ async function main() {
   }
 
   if (flag('--once')) {
-    const result = await bridge.pollOnce()
-    process.stdout.write(result.task ? `${TAG} 取到一条任务并已处理\n` : `${TAG} 当前没有语音任务\n`)
-    bridge.stop()
+    // 没有锁的 --once 会和常驻桥同时 GET /next，抢走对方的任务（muse 评审 Major）：同样取单实例锁。
+    const onceLock = acquireLock(config.stateDir)
+    if (!onceLock.ok) {
+      process.stdout.write(`${TAG} 已有实例在跑（pid=${onceLock.pid}），--once 不并发取任务\n`)
+      process.exitCode = 1
+      return
+    }
+    try {
+      const result = await bridge.pollOnce()
+      process.stdout.write(result.task ? `${TAG} 取到一条任务并已处理\n` : `${TAG} 当前没有语音任务\n`)
+    } finally {
+      bridge.stop()
+      releaseLock(onceLock.file)
+    }
     return
   }
 

@@ -622,13 +622,13 @@ async function main() {
     await tick()
     await sleep(60)
 
-    // 第一条任务：试一次 agent.spawn → prompt.submit，都被拒后走 model.complete
+    // 第一条任务：试一次 agent.spawn 被拒 → 直接走 model.complete（不再回退 prompt.submit）
     const task1 = { id: 'r'.repeat(32), text: '现在几点\n\n（回复会被语音播报…）', deadlineAt: Date.now() + 5000, autoApprove: true }
     fs.writeFileSync(path.join(dir, 'workbuddy-voice-task.json'), JSON.stringify(task1))
     await tick()
     await sleep(100)
     assert.equal(calls.spawn, 1)
-    assert.equal(calls.submit, 1)
+    assert.equal(calls.submit, 0)
     assert.equal(calls.complete.length, 1)
     assert.equal(calls.complete[0].prompt, task1.text)
     assert.match(calls.complete[0].system, /当前时间：\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/)
@@ -643,15 +643,15 @@ async function main() {
     assert.equal(fs.existsSync(sessionsPath) ? 'sess-real-1' in JSON.parse(fs.readFileSync(sessionsPath, 'utf8')) : false, false)
     // 首次回退留了诊断尾巴
     const errFile = JSON.parse(fs.readFileSync(path.join(dir, 'workbuddy-voice-error.json'), 'utf8'))
-    assert.match(errFile.text, /prompt\.submit 调用失败/)
+    assert.match(errFile.text, /后台子代理不可用/)
 
-    // 第二条任务：确认宿主没接后不再重复试 agent/prompt，直接 model.complete
+    // 第二条任务：确认宿主没接后不再重复试 agent.spawn，直接 model.complete
     const task2 = { id: 's'.repeat(32), text: '现在几点', deadlineAt: Date.now() + 5000, autoApprove: true }
     fs.writeFileSync(path.join(dir, 'workbuddy-voice-task.json'), JSON.stringify(task2))
     await tick()
     await sleep(100)
     assert.equal(calls.spawn, 1)
-    assert.equal(calls.submit, 1)
+    assert.equal(calls.submit, 0)
     assert.equal(calls.complete.length, 2)
     const result2 = JSON.parse(fs.readFileSync(path.join(dir, 'workbuddy-voice-result.json'), 'utf8'))
     assert.equal(result2.id, task2.id)

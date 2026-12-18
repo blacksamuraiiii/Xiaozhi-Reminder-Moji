@@ -52,7 +52,7 @@ DSH 桌面端的三个工作事件实时镜像到小智提醒板（板子出表�
 | `emotions` | `silly/shocked/excited` | `{approval, question, done}` 改表情 |
 | `voice.enabled` | `true` | 语音呼名子开关；`false` 时不发任何语音任务请求，三事件照旧 |
 | `voice.waitSeconds` | `20` | 长轮询等待秒数，1–25（越界取整夹到范围内） |
-| `voice.autoApprove` | `true` | 语音会话的授权请求自动放行（只作用于该语音会话，见下节风险） |
+| `voice.autoApprove` | `false` | 语音会话的授权请求自动放行（只作用于该语音会话，见下节风险）；默认关，需显式设 `true` |
 | `voice.cwd` | 空 | 语音会话工作目录；空 = 跟随正在运行/最近的普通会话 cwd，都没有则用进程 cwd |
 
 密钥解析顺序：`config.key` → `config.keyFile` → 中台自家 `data/.config.yaml`（按包位置推出
@@ -111,13 +111,14 @@ DSH 桌面端的三个工作事件实时镜像到小智提醒板（板子出表�
 「自动批准」开关；答复者本身就是 `approval/request` waterfall 监听器，可以挂在单条 agent 的作用域上。
 因此：
 
-- **审批（`voice.autoApprove: true`，默认）**：在语音 agent 的 `setup` 里用 `agentCtx.on('approval/request', …)`
+- **审批（`voice.autoApprove: true`，默认关、需显式开启）**：在语音 agent 的 `setup` 里用 `agentCtx.on('approval/request', …)`
   挂一个只作用于这条 agent 的答复者，收到请求即 `return 'allowed-once'`（宿主唯一的一次性放行动作）；
   同时用 `ctx.approval.setPolicy(agent, 'ask')` 把这条语音会话的审批策略置为 `ask`，否则默认预设为
   `never` 时请求在派发前就被宿主拒绝、轮不到答复者。只动这一条语音会话，日常会话策略不变。
   **风险提示**：能对着板子麦克风说话的人，就能让 DSH 在这条语音会话里自动放行本需授权的工具操作
-  （与 Hermes 单次 `--yolo` 同类）。不放心就把 `voice.autoApprove` 设为 `false`，或把 `voice.enabled` 设为 `false`。
-- **审批（`voice.autoApprove: false`）**：同一个作用域答复者改为立即 `return 'rejected'`，并立刻把任务
+  （与 Hermes 单次 `--yolo` 同类）。`voice.autoApprove` 现默认 `false`（拒批并立即回话），
+  需要免审批连续任务时再显式设 `true`（muse 评审建议：默认关，知情开启）。
+- **审批（`voice.autoApprove: false`，默认）**：同一个作用域答复者改为立即 `return 'rejected'`，并立刻把任务
   定为失败回传 `ok:false, error:"需要你授权，请到电脑上确认"`，不让任务停在界面等审批或干等 60 秒超时。
 - **提问（`user-questions/request`）**：同样在语音 agent 作用域挂答复者，收到即代为回答、不弹界面：
   - `intent.kind === 'approval'` 或 `plan-review`：固定选拒绝/不批准的那个选项（绝不替用户批准敏感操作或计划）；
