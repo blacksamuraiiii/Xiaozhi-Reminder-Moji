@@ -81,7 +81,7 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
 
 ## 版本
 
-- **v0.2.1（2026-12-16，正式版）**：合入上游——固件合 78/xiaozhi-esp32 `2aadcea`（唤醒提示显示配置唤醒词、状态脸字符串映射修复、MCP 数值参数、FATFS 中文文件名、组件补丁升级），服务端合 xinnan-tech/xiaozhi-esp32-server v0.9.9（ASR 全进程共享与内存预检、ASR 未就绪缓冲 15 秒音频、唤醒响应预热、纯 PCM 音频流、MCP 工具勾选、+08 时区会话时间等）。服务端手工解 3 个文件 8 处冲突，保留本地 modelscope 懒加载、notify hub、唤醒回复预设、健康选句、单次会话断链；pytest 382 passed；固件 WSL 编译通过，刷机后真机回归提醒推送与唤醒正常。
+- **v0.2.2（2026-12-18，正式版）**：语音呼名转本机 agent 三路收口——中台新增 `/api/voice-task/*` 长轮询任务中转与统一分发 `voice_agents`（配置驱动 queue/command、同一 source 一条在途、失败兜底话术）；接入 hermes（CLI 子进程 `--yolo --source tool`，hook 按会话 source 静默）、DSH（插件 v0.2.0 长轮询执行 + 会话静默）、WorkBuddy（常驻桥 `voice-bridge.mjs` + 插件模块 `hooks/index.js`，真宿主 functional hooks 未接 `agent.spawn`/`prompt.submit` 时改用 `$.model.complete` 单次问答，插件 v0.3.1）；呼名别名补句首引语、herme/work body 等写法；ASR 识别后纠错与近期识别记录；固定话术缓存音频跟随当前 TTS 音色自动重生成；WorkBuddy 心跳会话状态细分（无活跃会话与没开着分开报错，播报「WorkBuddy 没有活跃会话，请先在 WorkBuddy 里说句话」）；句首引语与 herme 别名修复、首次唤醒即断链修复。验证：`voice-selftest.mjs` 18 passed、pytest `test_voice_agents.py` 14 passed、WorkBuddy 呼名真机打通（12-18 14:05 呼名 wb → ok=True 播报「现在是下午两点零五分」）。
 - **v0.2.0-pre（2026-12-09，测试版）**：小智配置中台（5 标签：USB 连接 / 消息中台 / 模型与工具 / 提示词、唤醒回复与唤醒词 / 备份；含 CSRF 防护、备份防同秒覆盖、重启失败给手动命令）；通知音频改为整句缓存（3 动作 × n agent，整句合成无拼接停顿，面板只列 3 条动作、可展开改路径）；面板可改队列策略、唤醒回复预设、固定话术路径；天气插件修复公共 GeoAPI 路径（`/v2`）；USB 页新增重连 relay 与 USB 链路复位两个按钮。
 
 ## 致谢

@@ -417,6 +417,44 @@ async function main() {
     assert.equal(result.ok, false)
     assert.match(result.error, /WorkBuddy 没开着/)
   })
+  await test('文件信箱执行器：心跳 at=0（会话已结束）→ 回没有活跃会话', async () => {
+    const dir = makeTempDir()
+    fs.writeFileSync(path.join(dir, 'workbuddy-voice-mod.json'), JSON.stringify({ owner: 'mod-x', at: 0, sessionId: '' }))
+    const config = { ...readConfig({}), stateDir: dir, heartbeatMaxAgeMs: 500, budgetMs: 1000 }
+    const execute = createFileExecutor({ config, log: silentLog() })
+    const result = await execute({ id: '9'.repeat(32), text: '现在几点', created_ms: Date.now() }, {
+      budgetMs: 1000,
+      signal: new AbortController().signal,
+    })
+    assert.equal(result.ok, false)
+    assert.equal(result.error, 'WorkBuddy 没有活跃会话，请先在 WorkBuddy 里说句话')
+  })
+  await test('文件信箱执行器：等待期间会话结束（心跳变 at=0）→ 回会话中途结束', async () => {
+    const dir = makeTempDir()
+    const writeHb = (at) => fs.writeFileSync(path.join(dir, 'workbuddy-voice-mod.json'), JSON.stringify({ owner: 'mod-x', at, sessionId: at > 0 ? 'sess-x' : '' }))
+    writeHb(Date.now())
+    const config = { ...readConfig({}), stateDir: dir, heartbeatMaxAgeMs: 300, budgetMs: 3000 }
+    const hbTimer = setInterval(() => {
+      let hb = null
+      try {
+        hb = JSON.parse(fs.readFileSync(path.join(dir, 'workbuddy-voice-mod.json'), 'utf8'))
+      } catch {
+        return
+      }
+      if (hb && Number(hb.at) > 0) writeHb(Date.now())
+    }, 80)
+    const execute = createFileExecutor({ config, log: silentLog() })
+    const promise = execute({ id: '6'.repeat(32), text: '现在几点', created_ms: Date.now() }, {
+      budgetMs: 3000,
+      signal: new AbortController().signal,
+    })
+    await sleep(200)
+    clearInterval(hbTimer)
+    writeHb(0) // 模拟 session.end：插件收尾停巡检
+    const result = await promise
+    assert.equal(result.ok, false)
+    assert.equal(result.error, 'WorkBuddy 会话中途结束或被中断')
+  })
   await test('文件信箱执行器：超时 → ok:false error=超时', async () => {
     const dir = makeTempDir()
     const config = { ...readConfig({}), stateDir: dir, heartbeatMaxAgeMs: 5000, budgetMs: 400 }
@@ -528,6 +566,167 @@ async function main() {
     await tick()
     await sleep(60)
     assert.equal(calls.spawn.length, 1)
+  })
+
+  await test('真宿主（5.13.1 未接 agent/prompt）→ 自动回退 $.model.complete 问答，不标记会话静默', async () => {
+    const dir = makeTempDir()
+    const handlers = new Map()
+    const timers = []
+    const calls = { spawn: 0, submit: 0, complete: [] }
+    const $ = {
+      fs: {
+        read: async (p) => fs.readFileSync(p, 'utf8'),
+        write: async (p, text) => {
+          fs.mkdirSync(path.dirname(p), { recursive: true })
+          fs.writeFileSync(p, text)
+        },
+      },
+      env: { get: async (name) => (name === 'TEMP' ? dir : undefined) },
+      clock: {
+        every: (ms, fn) => {
+          const timer = { ms, fn, cancelled: false }
+          timers.push(timer)
+          return { cancel: () => { timer.cancelled = true } }
+        },
+      },
+      session: { id: async () => 'sess-real-1', model: async () => 'deepseek-v4.1-flash' },
+      agent: {
+        spawn: async () => {
+          calls.spawn += 1
+          return { deny: '$.agent.spawn is unavailable: the host did not wire this capability' }
+        },
+      },
+      prompt: {
+        submit: async () => {
+          calls.submit += 1
+          throw new Error('workbuddy-xiaozhi-notify: $.prompt.submit is unavailable: the host did not wire this capability')
+        },
+      },
+      model: {
+        complete: async (request) => {
+          calls.complete.push(request)
+          return { isAnswered: true, text: `现在是${calls.complete.length === 1 ? '下午五点零五分' : '下午五点零六分'}。`, usage: {} }
+        },
+      },
+      plugin: { name: 'workbuddy-xiaozhi-notify', root: dir },
+    }
+    const on = (name, handler) => handlers.set(name, handler)
+    const emit = async (name, event) => {
+      const handler = handlers.get(name)
+      return handler ? handler($, event, (e) => e) : undefined
+    }
+    const mod = await import(`./hooks/index.js?selftest=${Date.now()}`)
+    mod.register(on)
+    await emit('session.start', {})
+    const tick = timers[0].fn
+    await tick()
+    await sleep(60)
+
+    // 第一条任务：试一次 agent.spawn → prompt.submit，都被拒后走 model.complete
+    const task1 = { id: 'r'.repeat(32), text: '现在几点\n\n（回复会被语音播报…）', deadlineAt: Date.now() + 5000, autoApprove: true }
+    fs.writeFileSync(path.join(dir, 'workbuddy-voice-task.json'), JSON.stringify(task1))
+    await tick()
+    await sleep(100)
+    assert.equal(calls.spawn, 1)
+    assert.equal(calls.submit, 1)
+    assert.equal(calls.complete.length, 1)
+    assert.equal(calls.complete[0].prompt, task1.text)
+    assert.match(calls.complete[0].system, /当前时间：\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/)
+    assert.match(calls.complete[0].system, /语音播报/)
+    assert.match(calls.complete[0].system, /没有工具权限/)
+    const result1 = JSON.parse(fs.readFileSync(path.join(dir, 'workbuddy-voice-result.json'), 'utf8'))
+    assert.equal(result1.id, task1.id)
+    assert.equal(result1.ok, true)
+    assert.equal(result1.text, '现在是下午五点零五分。')
+    // 无真实 turn → 不能把当前会话标成语音会话（否则用户自己的三事件会被静音）
+    const sessionsPath = path.join(dir, 'workbuddy-voice-sessions.json')
+    assert.equal(fs.existsSync(sessionsPath) ? 'sess-real-1' in JSON.parse(fs.readFileSync(sessionsPath, 'utf8')) : false, false)
+    // 首次回退留了诊断尾巴
+    const errFile = JSON.parse(fs.readFileSync(path.join(dir, 'workbuddy-voice-error.json'), 'utf8'))
+    assert.match(errFile.text, /prompt\.submit 调用失败/)
+
+    // 第二条任务：确认宿主没接后不再重复试 agent/prompt，直接 model.complete
+    const task2 = { id: 's'.repeat(32), text: '现在几点', deadlineAt: Date.now() + 5000, autoApprove: true }
+    fs.writeFileSync(path.join(dir, 'workbuddy-voice-task.json'), JSON.stringify(task2))
+    await tick()
+    await sleep(100)
+    assert.equal(calls.spawn, 1)
+    assert.equal(calls.submit, 1)
+    assert.equal(calls.complete.length, 2)
+    const result2 = JSON.parse(fs.readFileSync(path.join(dir, 'workbuddy-voice-result.json'), 'utf8'))
+    assert.equal(result2.id, task2.id)
+    assert.equal(result2.ok, true)
+    assert.equal(result2.text, '现在是下午五点零六分。')
+  })
+
+  await test('model.complete 没给出文本/抛错 → 回报 ok:false，不崩溃', async () => {
+    const dir = makeTempDir()
+    const handlers = new Map()
+    const timers = []
+    let mode = 'empty'
+    const $ = {
+      fs: {
+        read: async (p) => fs.readFileSync(p, 'utf8'),
+        write: async (p, text) => {
+          fs.mkdirSync(path.dirname(p), { recursive: true })
+          fs.writeFileSync(p, text)
+        },
+      },
+      env: { get: async (name) => (name === 'TEMP' ? dir : undefined) },
+      clock: {
+        every: (ms, fn) => {
+          const timer = { ms, fn, cancelled: false }
+          timers.push(timer)
+          return { cancel: () => { timer.cancelled = true } }
+        },
+      },
+      session: { id: async () => 'sess-real-2', model: async () => 'm' },
+      agent: { spawn: async () => ({ deny: 'host did not wire this capability' }) },
+      prompt: { submit: async () => { throw new Error('host did not wire this capability') } },
+      model: {
+        complete: async () => {
+          if (mode === 'throw') throw new Error('$.model.complete is unavailable: the host did not wire this capability')
+          return { isAnswered: false, reason: 'empty-reply', usage: {} }
+        },
+      },
+      plugin: { name: 'workbuddy-xiaozhi-notify', root: dir },
+    }
+    const on = (name, handler) => handlers.set(name, handler)
+    const emit = async (name, event) => {
+      const handler = handlers.get(name)
+      return handler ? handler($, event, (e) => e) : undefined
+    }
+    const mod = await import(`./hooks/index.js?selftest=${Date.now()}`)
+    mod.register(on)
+    await emit('session.start', {})
+    const tick = timers[0].fn
+    await tick()
+    await sleep(60)
+
+    const task = { id: 'u'.repeat(32), text: '现在几点', deadlineAt: Date.now() + 5000, autoApprove: true }
+    fs.writeFileSync(path.join(dir, 'workbuddy-voice-task.json'), JSON.stringify(task))
+    await tick()
+    await sleep(100)
+    const result = JSON.parse(fs.readFileSync(path.join(dir, 'workbuddy-voice-result.json'), 'utf8'))
+    assert.equal(result.id, task.id)
+    assert.equal(result.ok, false)
+    assert.equal(result.error, 'WorkBuddy 没给出回答')
+
+    mode = 'throw'
+    const task2 = { id: 'v'.repeat(32), text: '现在几点', deadlineAt: Date.now() + 5000, autoApprove: true }
+    // 重置模块状态以重新探测（新实例默认 turnWired=null；这里直接让 agent/prompt 仍被拒）
+    fs.writeFileSync(path.join(dir, 'workbuddy-voice-task.json'), JSON.stringify(task2))
+    await emit('session.end', {})
+    await emit('session.start', {})
+    const tick2 = timers[timers.length - 1].fn
+    await tick2()
+    await sleep(60)
+    await tick2()
+    await sleep(100)
+    const result2 = JSON.parse(fs.readFileSync(path.join(dir, 'workbuddy-voice-result.json'), 'utf8'))
+    assert.equal(result2.id, task2.id)
+    assert.equal(result2.ok, false)
+    assert.equal(result2.error, 'WorkBuddy 没给出回答')
   })
 
   process.stdout.write(`\n${passed} passed, ${failed} failed\n`)

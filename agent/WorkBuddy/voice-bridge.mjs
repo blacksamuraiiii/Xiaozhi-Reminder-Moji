@@ -460,17 +460,31 @@ export function createFileExecutor({ config, log }) {
   const resultFile = path.join(stateDir, RESULT_FILE)
   const heartbeatFile = path.join(stateDir, HEARTBEAT_FILE)
 
-  function heartbeatFresh() {
+  /** 心跳状态：fresh 正常 · inactive 会话已结束（at=0）· missing/stale 无心跳或失联。 */
+  function heartbeatState() {
     const hb = readJson(heartbeatFile)
-    if (!hb) return false
+    if (!hb) return 'missing'
     const at = Number(hb.at)
-    return Number.isFinite(at) && Date.now() - at <= config.heartbeatMaxAgeMs
+    if (!Number.isFinite(at) || at <= 0) return 'inactive'
+    return Date.now() - at <= config.heartbeatMaxAgeMs ? 'fresh' : 'stale'
+  }
+
+  function heartbeatFresh() {
+    return heartbeatState() === 'fresh'
+  }
+
+  function heartbeatError(state) {
+    return state === 'inactive'
+      ? 'WorkBuddy 没有活跃会话，请先在 WorkBuddy 里说句话'
+      : 'WorkBuddy 没开着或未加载语音插件'
   }
 
   return async function execute(task, { budgetMs, signal }) {
-    if (!heartbeatFresh()) {
-      log.warn('WorkBuddy 插件模块没有心跳：没开着 WorkBuddy 或插件包未加载')
-      return { ok: false, error: 'WorkBuddy 没开着或未加载语音插件' }
+    const hbState = heartbeatState()
+    if (hbState !== 'fresh') {
+      const error = heartbeatError(hbState)
+      log.warn(`WorkBuddy 插件模块心跳不可用（${hbState}）：${error}`)
+      return { ok: false, error }
     }
     removeFile(resultFile)
     writeJsonAtomic(taskFile, {
@@ -497,6 +511,11 @@ export function createFileExecutor({ config, log }) {
         if (heartbeatFresh()) {
           lastHeartbeat = Date.now()
         } else if (Date.now() - lastHeartbeat > config.heartbeatMaxAgeMs) {
+          const st = heartbeatState()
+          if (st === 'inactive') {
+            log.warn('等待执行期间 WorkBuddy 语音会话已结束/被中断（插件巡检已随 session.end 停止）')
+            return { ok: false, error: 'WorkBuddy 会话中途结束或被中断' }
+          }
           log.warn('等待执行期间 WorkBuddy 插件心跳消失（WorkBuddy 被关掉或插件被卸载）')
           return { ok: false, error: 'WorkBuddy 中途关闭了' }
         }

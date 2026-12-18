@@ -5,21 +5,33 @@
  * 桥进程（voice-bridge.mjs，node 常驻）负责长轮询中台并回传；本模块只做三件事：
  *
  *   1. 每 400ms 看一眼 %TEMP%\workbuddy-voice-task.json（桥进程写的任务信箱）；
- *   2. 有任务时用宿主 API `$.agent.spawn` 在当前会话里起一条后台子代理任务
- *      （描述 = `语音：<首段>`，独立上下文、不碰输入框/焦点），等它的 turn.complete
- *      拿到最终回答文本，写回 %TEMP%\workbuddy-voice-result.json；
- *   3. 任务期间把宿主会话 id 写进 %TEMP%\workbuddy-voice-sessions.json（5 分钟有效），
- *      notify.mjs 的 hook 命中后静默，避免板子先播「WorkBuddy任务已完成」再播答案。
+ *   2. 有任务时先在 WorkBuddy 里执行、拿最终回答文本，写回 %TEMP%\workbuddy-voice-result.json；
+ *   3. 若走的是宿主 turn（子代理/提交一轮），任务期间把宿主会话 id 写进
+ *      %TEMP%\workbuddy-voice-sessions.json（5 分钟有效），notify.mjs 的 hook 命中后静默，
+ *      避免板子先播「WorkBuddy任务已完成」再播答案。
+ *
+ * ⚠️ 真宿主能力（WorkBuddy 5.13.1 桌面端实测，2026-12-17）：
+ * 插件 hooks 模块跑在桌面端内嵌 agent-harness 的 functional hooks 宿主里
+ * （`@genie/agent-harness/cli/dist-server/3954.cjs` 的 `createFunctionalHookBindings`）。
+ * 该宿主**没有**接 `$.agent.spawn` / `$.prompt.submit` / `$.prompt.fill` / `$.session.send` /
+ * `$.tool.call` / `$.command.run`（`host-api.json` 里有文档、但那是完整 mods 宿主 `hostBindings`
+ * 才有的能力），调用会得到 `$.xxx is unavailable: the host did not wire this capability`。
+ * 真宿主实际接了、且能拿到模型最终文本的入口是 `$.model.complete`（会话自己的模型与登录态、
+ * 单次补全、无工具、不走会话 turn → 不触发 Stop 等 hook）。
+ *
+ * 因此执行策略是「自动分层」：
+ *   A. 先按老路线试一次真实 turn（`$.agent.spawn` → 回退 `$.prompt.submit`）；
+ *      宿主哪天把这两个能力接到 functional hooks 宿主上，语音任务就自动恢复「带工具的真实会话」
+ *      （此时才需要标记语音会话静默）。
+ *   B. 宿主拒绝时锁定本次会话不再试，改用 `$.model.complete` 直接问答（当前 5.13.1 真宿主可用）：
+ *      工具型任务（读写文件/发消息等）做不了，由系统提示如实说明需在电脑上打开 WorkBuddy。
  *
  * 隔离 realm 红线（与官方内置 mod subscription-gate 一致）：生产加载走隔离通道，
  * 脚本够不到宿主 require/process/global，`import 'node:…'` 会在加载期被拦截。
  * 因此本文件零 node 内建 import，全部经注入的 `$` 能力面触达：
  *   $.fs.read/write、$.env.get（变量名必须是字符串字面量）、$.clock.every、
- *   $.session.id/model、$.agent.spawn、$.prompt.submit、$.plugin.name/root、console.error。
- *
- * 能力边界（实测 WorkBuddy 5.13.1 的 host-api.json）：插件 API 没有「新建会话」，
- * 只能在当前会话里起子代理（agent.spawn）或提交一轮（prompt.submit）。所以语音任务
- * 以「子代理任务」形式落在当前活跃会话里，标题 `语音：…`，不新建会话条目。
+ *   $.session.id/model、$.model.complete、$.agent.spawn、$.prompt.submit、
+ *   $.plugin.name/root、console.error。
  */
 
 const TAG = '[xiaozhi-voice]'
@@ -45,6 +57,9 @@ let timer = null
 let lastHeartbeatWrite = 0
 let ticking = false
 
+/** 真宿主是否接过 agent.spawn / prompt.submit；一旦确认没接，本实例不再重复试。 */
+let turnWired = null // null = 还没试过；false = 已确认未接
+
 function errText(error) {
   const message = error?.message
   return typeof message === 'string' && message !== '' ? message : String(error)
@@ -58,6 +73,25 @@ function voiceTitle(text) {
   if (head === '') head = '语音任务'
   if (head.length > 24) head = `${head.slice(0, 24)}…`
   return `语音：${head}`
+}
+
+function localNowText() {
+  const d = new Date()
+  const pad = (n) => String(n).padStart(2, '0')
+  const week = ['日', '一', '二', '三', '四', '五', '六'][d.getDay()]
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}（星期${week}，本机本地时间）`
+}
+
+/** `$.model.complete` 的系统提示：语音播报口吻 + 当前时间（模型本身无工具、也未必知道现在几点）。 */
+function voiceSystemPrompt() {
+  return [
+    '你是 WorkBuddy 的语音助手，正在通过智能音箱（小智提醒板）回答用户的口头提问。',
+    `当前时间：${localNowText()}。凡涉及“现在/今天/几点/日期”等都以此为准。`,
+    '要求：',
+    '1. 直接给出最终答案，用中文口语短句，简短自然，适合语音播报；不要 Markdown、列表、代码块、表情符号或颜文字。',
+    '2. 不要复述问题，不要输出思考过程或“好的/根据你的问题”之类的开场白。',
+    '3. 你当前没有工具权限，看不到工作区文件，也不能执行电脑操作。如果用户要求的是必须动手完成的事（记笔记/写文件/改代码/发消息/查本机数据等），用一句话如实说明“这个需要在电脑上打开 WorkBuddy 来完成”，再给出你能提供的简短建议。',
+  ].join('\n')
 }
 
 async function readJson($, file) {
@@ -129,7 +163,38 @@ async function finish($, result) {
   active = null
 }
 
-/** 在 WorkBuddy 内执行一条语音任务：优先后台子代理，宿主拒绝时回退 prompt.submit。 */
+/** 用会话自己的模型做一次无工具补全，直接拿最终回答（5.13.1 真宿主唯一可用的问答入口）。 */
+async function runWithModel($, task) {
+  const cur = active
+  if (cur === null || cur.settled) return
+  cur.mode = 'model'
+  let res = null
+  let failure = ''
+  try {
+    res = await $.model.complete({
+      prompt: String(task.text),
+      system: voiceSystemPrompt(),
+    })
+  } catch (error) {
+    failure = errText(error)
+  }
+  if (cur.settled) return // 期间已超时收尾
+  if (res !== null && typeof res === 'object') {
+    const answer = typeof res.text === 'string' ? res.text.trim() : ''
+    if (res.isAnswered === true && answer !== '') {
+      await finish($, { ok: true, text: answer })
+      return
+    }
+    const reason = typeof res.reason === 'string' && res.reason !== '' ? res.reason : 'unknown'
+    const detail = typeof res.message === 'string' && res.message !== '' ? `：${res.message.slice(0, 120)}` : ''
+    if (failure === '') failure = `模型没有返回文本（${reason}${detail}）`
+  }
+  if (failure === '') failure = '模型没有返回文本'
+  await noteError($, `model.complete 未给出回答：${failure}`)
+  await finish($, { ok: false, error: 'WorkBuddy 没给出回答' })
+}
+
+/** 在 WorkBuddy 内执行一条语音任务：优先后台子代理真实 turn，宿主没接时回退会话提交一轮，再不行用模型补全。 */
 async function runTask($, task) {
   const now = Date.now()
   const sid = sessionId || (await safeSessionId($))
@@ -145,53 +210,68 @@ async function runTask($, task) {
     markedAt: now,
     settled: false,
   }
-  await markSession($, sid, now + SESSION_TTL_MS)
   const title = voiceTitle(task.text)
 
-  let model = ''
-  try {
-    model = await $.session.model()
-  } catch {
-    // 拿不到模型名就让宿主自己填
+  // A. 真实 turn（仅当宿主接过 agent.spawn / prompt.submit 时可用，见文件头说明）
+  if (turnWired !== false) {
+    let model = ''
+    try {
+      model = await $.session.model()
+    } catch {
+      // 拿不到模型名就让宿主自己填
+    }
+
+    let spawn = null
+    let spawnErr = ''
+    try {
+      spawn = await $.agent.spawn({
+        tool_use_id: `voice-${task.id}`,
+        prompt: String(task.text),
+        description: title,
+        subagentType: 'general-purpose',
+        provider: { plugin: ctx.name, tier: 'user' },
+        parentModel: typeof model === 'string' ? model : '',
+        background: true,
+        fork: false,
+        ...(autoApprove ? { permissionMode: 'bypassPermissions' } : {}),
+      })
+    } catch (error) {
+      spawnErr = errText(error)
+    }
+
+    if (spawn && typeof spawn.agentId === 'string' && spawn.agentId !== '') {
+      turnWired = true
+      active.agentId = spawn.agentId
+      await markSession($, sid, now + SESSION_TTL_MS)
+      console.error(`${TAG} 任务 ${task.id.slice(0, 8)} 已交给后台子任务「${title}」（agent=${spawn.agentId}）`)
+      return
+    }
+
+    const deny = spawn && typeof spawn.deny === 'string' ? spawn.deny : ''
+    const spawnReason = spawnErr !== '' ? spawnErr : (deny !== '' ? deny : '未返回 agentId')
+    if (turnWired === null) await noteError($, `后台子代理不可用（${spawnReason}），尝试回退为当前会话提交一轮`)
+
+    try {
+      active.mode = 'prompt'
+      await $.prompt.submit({
+        text: String(task.text),
+        wait: false,
+        origin: { kind: 'plugin', name: ctx.name },
+      })
+      turnWired = true
+      await markSession($, sid, now + SESSION_TTL_MS)
+      return
+    } catch (error) {
+      const submitErr = errText(error)
+      if (turnWired === null) {
+        turnWired = false
+        await noteError($, `prompt.submit 调用失败：${submitErr}`)
+      }
+    }
   }
 
-  let spawn = null
-  try {
-    spawn = await $.agent.spawn({
-      tool_use_id: `voice-${task.id}`,
-      prompt: String(task.text),
-      description: title,
-      subagentType: 'general-purpose',
-      provider: { plugin: ctx.name, tier: 'user' },
-      parentModel: typeof model === 'string' ? model : '',
-      background: true,
-      fork: false,
-      ...(autoApprove ? { permissionMode: 'bypassPermissions' } : {}),
-    })
-  } catch (error) {
-    await noteError($, `agent.spawn 调用失败：${errText(error)}`)
-  }
-
-  if (spawn && typeof spawn.agentId === 'string' && spawn.agentId !== '') {
-    active.agentId = spawn.agentId
-    console.error(`${TAG} 任务 ${task.id.slice(0, 8)} 已交给后台子任务「${title}」（agent=${spawn.agentId}）`)
-    return
-  }
-
-  const deny = spawn && typeof spawn.deny === 'string' ? spawn.deny : ''
-  await noteError($, `后台子代理不可用${deny === '' ? '（未返回 agentId）' : `（deny: ${deny}）`}，回退为当前会话提交一轮`)
-
-  try {
-    active.mode = 'prompt'
-    await $.prompt.submit({
-      text: String(task.text),
-      wait: false,
-      origin: { kind: 'plugin', name: ctx.name },
-    })
-  } catch (error) {
-    await noteError($, `prompt.submit 调用失败：${errText(error)}`)
-    await finish($, { ok: false, error: 'WorkBuddy 无法执行语音任务' })
-  }
+  // B. 宿主未接 agent/prompt：用会话模型直接回答（无工具；不触发 turn/Stop，无需标记会话静默）
+  await runWithModel($, task)
 }
 
 async function safeSessionId($) {
@@ -220,7 +300,7 @@ async function tick() {
     }
 
     if (active !== null) {
-      if (now - active.markedAt > 20_000) {
+      if (active.mode !== 'model' && now - active.markedAt > 20_000) {
         await markSession($, active.sessionId, now + SESSION_TTL_MS)
         active.markedAt = now
       }
@@ -285,7 +365,7 @@ export function register(on) {
     await ensureStarted($)
     try {
       const cur = active
-      if (cur !== null && !cur.settled) {
+      if (cur !== null && !cur.settled && cur.mode !== 'model') {
         const isVoiceAgent = cur.mode === 'agent' && cur.agentId !== '' && event?.agentId === cur.agentId
         const isFallbackTurn = cur.mode === 'prompt' && !event?.agentId
         if (isVoiceAgent || isFallbackTurn) {
@@ -304,11 +384,11 @@ export function register(on) {
     return typeof next === 'function' ? next(event) : undefined
   })
 
-  // 语音任务里不让 AskUserQuestion 挂起：拦下来让模型按最稳妥、可逆的方案继续。
+  // 语音任务里不让 AskUserQuestion 挂起：拦下来让模型按最稳妥、可逆的方案继续（仅真实 turn 路线会用到）。
   on('classic.PreToolUse', async ($, event, next) => {
     await ensureStarted($)
     try {
-      if (active !== null && !active.settled && event?.tool_name === 'AskUserQuestion') {
+      if (active !== null && !active.settled && active.mode !== 'model' && event?.tool_name === 'AskUserQuestion') {
         console.error(`${TAG} 拦截语音任务里的提问（AskUserQuestion），让模型自行决断`)
         return {
           permissionDecision: 'deny',
@@ -321,11 +401,11 @@ export function register(on) {
     return typeof next === 'function' ? next(event) : undefined
   })
 
-  // autoApprove=false：语音任务一旦要授权就立即收尾回报，不干等中台 60 秒超时。
+  // autoApprove=false：语音任务一旦要授权就立即收尾回报，不干等中台 60 秒超时（仅真实 turn 路线会用到）。
   on('classic.PermissionRequest', async ($, event, next) => {
     await ensureStarted($)
     try {
-      if (active !== null && !active.settled && active.autoApprove === false) {
+      if (active !== null && !active.settled && active.mode !== 'model' && active.autoApprove === false) {
         console.error(`${TAG} 语音任务请求授权（autoApprove=false），立即结束并回报`)
         await finish($, { ok: false, error: '需要你授权，请到电脑上确认' })
       }
@@ -365,6 +445,7 @@ export function register(on) {
       ctx = null
       lastHeartbeatWrite = 0
       sessionId = ''
+      turnWired = null
       // 立刻把心跳标成过期，桥不会在会话已结束时派任务
       if (dir !== '') await writeJson($, `${dir}/${HEARTBEAT_FILE}`, { owner: OWNER, at: 0, sessionId: '' })
     } catch (error) {

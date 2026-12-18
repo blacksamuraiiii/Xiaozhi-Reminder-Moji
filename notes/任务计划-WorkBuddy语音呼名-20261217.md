@@ -190,3 +190,92 @@ WorkBuddy 的插件运行形态可能不止一种；先确认你宿主真实可�
 4. 桌面端本地 HTTP/REST/ACP 入口提交任务。
 
 诊断与状态文件：`%TEMP%\workbuddy-voice-mod.json`（心跳）、`workbuddy-voice-error.json`（插件错误）、`workbuddy-voice.log`（桥日志，需 `WB_NOTIFY_DEBUG=1`）、`workbuddy-voice-task.json` / `workbuddy-voice-result.json`（信箱）。
+
+## 9. WorkBuddy 侧复核与 v0.3.0 落地（2026-12-17）
+
+### 9.1 根因精确化（真宿主源码定位）
+
+插件 `hooks.json` 的 `modules` 在桌面端 5.13.1 里由内嵌 agent-harness 的 **functional hooks 宿主**加载
+（daemon 进程内，运行时代码在
+`resources/app.asar.unpacked/node_modules/@genie/agent-harness/cli/dist-server/3954.cjs`：
+`createFunctionalHooks` → `makeCore` → `createCoreHandler({ bindings: createFunctionalHookBindings(...) })`），
+不是 `cli/dist/codebuddy-lite-wb.mjs` 里那套完整 mods 宿主（`hostBindings`）。
+
+`createFunctionalHookBindings` 实际接入的 `$` 能力：
+`fs`、`env`、`clock`、`session.id`、`session.messages/turns/compact/append/abortTurn/usage/authorize`、
+`model.complete`、`model.fork`、`mcp.call`、`tool.list`、`command.list`、`agent.list`、`config.*`、
+`settings`、`ask`、`http.fetch`（受 allowHttp）/`process.run/spawn`（受 allowProcess）等。
+**未接入**：`agent.spawn`、`prompt.submit`、`prompt.fill`、`prompt.suggest`、`session.send`、
+`tool.call`、`command.run`（`createCoreHandler` 查不到对应 binding，统一返回
+`$.xxx is unavailable: the host did not wire this capability`）。
+`host-api.json` 描述的是完整 mods 宿主（`hostBindings`，里面才有经 `createModsPromptUiBindings`
+接上的 `prompt.submit/fill/suggest`，且只投递到当前会话的 WebUI 输入面），functional hooks 拿不到。
+
+### 9.2 四个候选方向逐条结论
+
+1. **其它已 wired 能力**：`$.session.append` 只往当前会话历史追加一条 isMeta 用户行，不跑 turn；
+   `$.session.send` 未接（返回 `{isDelivered:false, reason:"this session sends to nobody"}`）；
+   `$.tool.call` / `$.command.run` 未接；`$.ask` 走当前会话交互问答（会挂起，不可用）；
+   `$.model.complete`（`AgentService.runOneTime(CONTENT_ANALYZER, …)`，用会话自己的模型与登录态、
+   无工具、不走 turn/hook，返回 `{isAnswered, text}`）与 `$.model.fork`（无工具、重放整段会话历史）
+   是**真宿主里唯一能拿到模型最终文本的入口**。
+2. **Mods（Web UI Creator）**：完整 `hostBindings` 的 `prompt.submit` 是经
+   `createModsPromptUiBindings` 把 `_meta.codebuddy.ai/modPromptUi` 发给当前会话的活跃 WebUI 输入面，
+   要求窗口停在某个 Chat 且只有一个输入面，提交的是**当前会话的输入框**，不是新建独立会话；
+   普通插件（hooks.json modules）也不走这条宿主。
+3. **无头 CLI**：`codebuddy -p` 在 `WORKBUDDY_CONFIG_DIR=~/.workbuddy`、
+   `CODEBUDDY_AUTH_FILE_PATH=~/.workbuddy/auth/workbuddy-desktop.info` 下仍报
+   `Authentication required. Please use /login command to sign in to your account`；桌面登录态是
+   daemon 经 sidecar 凭据通道（`CODEBUDDY_SIDECAR_CREDENTIAL_BOOTSTRAP_SOCKET` / 文件描述符交接）实时
+   下发的，不落明文文件/环境变量，外部进程无法复用。
+4. **桌面端本地 HTTP/REST/ACP**：监听端口（56064/56076/56147/39099/39140/18488 等）分别属于 MCP Apps Host、
+   VLM、腾讯文档 engine、静态缓存代理等内部服务，没有「建会话/发消息」入口；会话由 daemon 通过
+   进程内 harness 与渲染进程的 wbipc 私有管道（ticket + HMAC 握手 + 按客户端 ACL 的 channel）驱动，
+   不适合第三方脚本依赖。
+
+结论：**当前 5.13.1 真宿主不存在可被插件/外部脚本用来「新建独立会话并跑带工具的一轮」的公开入口。**
+这不是插件参数/写法问题，需要 WorkBuddy 侧把 `prompt.submit` / `agent.spawn`（或会话创建/发送 API）
+接进 `createFunctionalHookBindings`（或给插件提供等价的受支持入口）。
+
+### 9.3 本次落地（插件 v0.3.0，`agent/WorkBuddy/`）
+
+- `hooks/index.js`：执行端改为**自动分层**：
+  - A 路（真实 turn）：仍先试 `$.agent.spawn` → 回退 `$.prompt.submit`，成功后照旧标记语音会话静默、
+    `turn.complete` 取回答、拦截 `AskUserQuestion`、`autoApprove=false` 遇审批立即收尾；每个模块实例
+    只探测一次宿主是否接 A 路，确认未接后本次会话不再重复试/不重复写错误。
+  - B 路（当前真宿主兜底）：`$.model.complete({ prompt: task.text, system })`，系统提示注入
+    **当前本机时间**（模型无工具/不知道几点）+「语音播报口吻、直接给最终答案、无工具权限，
+    工具型请求如实说需要在电脑上打开 WorkBuddy」；不触发 turn/hook，因此**不标记当前会话**（避免误静音
+    用户自己的三事件）；超时仍由 55 秒巡检兜底；失败回 `ok:false, error:"WorkBuddy 没给出回答"`。
+- `voice-selftest.mjs`：新增两条用例（真宿主未接 agent/prompt → 走 model.complete 且不标会话；
+  model.complete 空回复/抛错 → ok:false 不崩溃），共 16 项全过；原 A 路用例保留回归。
+- `.workbuddy-plugin/plugin.json`：`0.3.0`，描述更新；`README.md` 语音章节重写（真宿主结论、
+  两路链路、限制与风险、会话/日志查看位置）。
+- 中台契约（source=workbuddy、`/api/voice-task/next|reply`）、桥进程 `voice-bridge.mjs`、
+  三事件 hook `notify.mjs` 均**未改**。
+
+### 9.4 当前能力边界与待 WorkBuddy 侧解决
+
+- 已满足：只播一次答案（B 路无 Stop/审批/选择事件）、≤60s（单次补全+55s 自保）、不开端口、
+  不改日常会话行为、不打印密钥；「现在几点 / 今天日期 / 常识问答」类语音任务可用。
+- 未满足（硬限制）：**工具型语音任务**（「帮我记一下明天开会」等需要读写文件/调用工具）无法完成，
+  模型会按提示说明需在电脑上打开 WorkBuddy；**语音会话不落盘、不出现在会话列表**（不存在新建会话入口）。
+- 需要 WorkBuddy 侧：把 `prompt.submit` / `agent.spawn`（或等价的「新建会话并运行一轮」能力）接到
+  functional hooks 宿主；接上后本插件 A 路自动恢复（代码已保留，无需再改契约/配置）。
+- 生效方式：5.13.1 不热重载已加载的插件模块（改 settings.json 也不触发），需重新安装/同步插件包并
+  **重启 WorkBuddy 或新开会话**后生效。
+
+### 9.5 真机验收通过（2026-12-18 14:05，WorkBuddy 5.13.2）
+
+- Hermes 真机验收：14:05:28「帮我问一下WB现在几点？」→ 呼名 wb → 任务 `f0b75f77` 已登记 → 已被取走 →
+  14:05:31 回传 `ok=True`（11 字）→ 中台「wb 回复（ok=True）: 现在是下午两点零五分。」→ notify_hub → 板子 TTS
+  播报并播完收声；无「WorkBuddy任务已完成」抢播。`workbuddy-voice-mod.json` 心跳正常刷新。
+- 上午/中午失败脉络：09:10 WorkBuddy 自动升级 5.13.2 重启、之后未打开会话（模块按会话加载无心跳）；
+  13:55:54 会话 `e221b835` 被中断（interrupt）→ 插件按设计 `session.end` 写心跳 `{at:0}` 并停巡检 → 桥误报
+  「WorkBuddy 没开着或未加载语音插件」。
+- 文案/诊断修正（插件 0.3.1）：`voice-bridge.mjs` 心跳分 `fresh / inactive(at<=0) / missing / stale`，
+  分别回「WorkBuddy 没有活跃会话，请先在 WorkBuddy 里说句话」与「WorkBuddy 没开着或未加载语音插件」；
+  等待执行途中会话被中断回「WorkBuddy 会话中途结束或被中断」。`voice-selftest.mjs` 增至 18 项全过；
+  已同步市场、装入 cache 0.3.1 并重启桥进程生效。
+- 仍未满足项不变：工具型语音任务与独立会话条目需 WorkBuddy 侧把 `prompt.submit`/`agent.spawn` 接进
+  functional hooks 宿主；接上后 A 路自动恢复。
