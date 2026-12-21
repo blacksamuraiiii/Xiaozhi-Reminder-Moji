@@ -289,7 +289,7 @@ async function tick() {
 
     if (active !== null) {
       if (active.mode !== 'model' && now - active.markedAt > 20_000) {
-        await markSession($, active.sessionId, now + SESSION_TTL_MS)
+        await markSession($, active.sessionId, Math.max(now + 1000, active.deadlineAt))
         active.markedAt = now
       }
       if (now >= active.deadlineAt) {
