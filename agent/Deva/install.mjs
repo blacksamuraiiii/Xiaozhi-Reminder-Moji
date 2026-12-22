@@ -105,10 +105,32 @@ function removeAutostart() {
   return true
 }
 
+/** 判断单实例锁当前是否锁着一个活着的 watcher（tasklist 探测 pid 是否存在）。 */
+function watcherAlive() {
+  try {
+    const lock = JSON.parse(fs.readFileSync(path.join(os.tmpdir(), 'deva-notify-watcher.lock'), 'utf8'))
+    const pid = Number(lock?.pid)
+    if (!Number.isInteger(pid) || pid <= 0) return false
+    const out = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
+      encoding: 'utf8',
+      timeout: 5000,
+      windowsHide: true,
+    })
+    return (out.stdout ?? '').includes(String(pid))
+  } catch {
+    return false
+  }
+}
+
 function main() {
   if (uninstall) {
     const stopped = stopWatcher()
     if (stopped) process.stdout.write(`${stopped}\n`)
+    // R6：watcher 还活着（taskkill 停不掉）时不删自启——下次登录它还会被拉起来。
+    if (watcherAlive()) {
+      process.stdout.write('watcher 进程停不掉，保留自启（请手工处理后再 --uninstall）\n')
+      return
+    }
     if (removeAutostart()) {
       process.stdout.write(`已删除自启：${startupLauncherPath()}\n`)
     } else {

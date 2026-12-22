@@ -34,11 +34,15 @@ Deva 桌面端**没有 hook 或插件挂载点**：主进程（`resources/app.as
 - **落盘事件天然合并**：宿主一次落盘写整批块，事件按「文件变更批次」合并；8 秒去重
   （`%TEMP%\deva-notify-state.json`）按 kind 跨会话兜底，仅防 watcher 重启补扫等边缘重复，
   正常判定不应依赖它。
+- **会话压缩回退**：宿主压缩长会话时把 `messages` 重写成「⟦deva:compaction⟧ 摘要 + 近期
+  消息」，消息数骤减、位点反超长度——watcher 检测到位点 > 消息数就把位点重置到当前末尾、
+  不推送（压缩摘要不是新事件），压缩后的首个事件按新位点正常判定。
 
 不推的场景（对照 agent/README.md §1「子代理、cron、gadget 会话与取消/失败的一轮一律不推」）：
 
 - **子代理**：子代理会话不在 `chats/` 落盘（宿主只在 `data/subagents/` 存索引摘要，且本轮无
-  真实用户输入，`hasUserText` 过滤）；`run_subagent` 的前后台轮次同此。- **定时任务（cron）**：任务会话 id 固定 `task-` 前缀（宿主主进程 `sessionId: \`task-${id}\``），
+  真实用户输入，`hasUserText` 过滤）；`run_subagent` 的前后台轮次同此。
+- **定时任务（cron）**：任务会话 id 固定 `task-` 前缀（宿主主进程 `sessionId: \`task-${id}\``），
   整份跳过——`task.prompt` 直发进 user 消息，长得和用户输入一样，`hasUserText` 拦不住它。
 - **项目成员**：成员会话同样没有用户真实输入轮次，同上过滤。
 - **取消/报错的一轮**：宿主 abort 不追加纯文本收尾，不会误报 done。（例外：工具被拒/失败后
@@ -94,7 +98,7 @@ type 会话文件.json | node agent\Deva\notify.mjs --explain
 | `DEVA_NOTIFY_DEVICE_ID` | 空 | 多台板子同时在线时必填 |
 | `DEVA_NOTIFY_TIMEOUT_MS` | `1500` | 单次 POST 超时 |
 | `DEVA_NOTIFY_POLL_MS` | `800` | watcher 轮询间隔 |
-| `DEVA_NOTIFY_BACKFILL` | 空 | `1` = watcher 启动时对既有会话补扫一轮（默认只扫新增量） |
+| `DEVA_NOTIFY_BACKFILL` | 空 | `1` = 启动基线期解析失败的会话文件，改为按位点 0 补判一轮（会推历史事件，仅排查用）；正常解析的既有会话不补扫（重启不补播） |
 | `DEVA_NOTIFY_DEBUG` | 空 | `1` 开启调试日志 |
 | `DEVA_NOTIFY_DEBUG_LOG` | `%TEMP%\deva-notify.log` | 调试日志路径 |
 | `DEVA_NOTIFY_DRY_RUN` | 空 | `1` 时只打印 payload，不发请求 |
@@ -121,6 +125,8 @@ type 会话文件.json | node agent\Deva\notify.mjs --explain
   不推送——不会误报；用 `--explain` 核对新结构后调整 `classify()`。
 - **目录约定**：`agent/<name>/` 按助手分家，Hermes 在 `agent/hermes/`，DSH 在 `agent/DSH/`，
   WorkBuddy 在 `agent/WorkBuddy/`，Deva 在本目录。
-- 版本：0.2.0（2026-12-22，整改 M1/M2/M3：纯文本收尾才算完成、按新增消息增量判定、
-  字符串型 user 输入纳入交互判定；Minor：快照先记、锁 wx+复核、taskkill 失败不删锁、
-  裸跑打印用法）。0.1.0（三事件提醒推送）。
+- 版本：0.2.1（2026-12-22，第二轮整改 R1–R6：会话压缩位点回退、空白 text 块过滤、
+  头注释/BACKFILL 文档对齐、单次 stat、卸载时 kill 失败保留自启）。0.2.0（2026-12-22，
+  整改 M1/M2/M3：纯文本收尾才算完成、按新增消息增量判定、字符串型 user 输入纳入交互
+  判定；Minor：快照先记、锁 wx+复核、taskkill 失败不删锁、裸跑打印用法）。
+  0.1.0（三事件提醒推送）。

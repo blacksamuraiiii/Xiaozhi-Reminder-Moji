@@ -132,13 +132,14 @@ function changedSessions() {
     if (!entry.isFile() || !entry.name.endsWith('.json')) continue
     const file = path.join(dir, entry.name)
     seen.add(file)
-    let stamp
+    let stats
     try {
-      stamp = `${fs.statSync(file).mtimeMs}|${fs.statSync(file).size}`
+      stats = fs.statSync(file)
     } catch {
       continue
     }
     // 处理前先记快照：解析/推送期间文件再变也不会丢那次变更（mtime 再变下轮照扫）。
+    const stamp = `${stats.mtimeMs}|${stats.size}`
     if (sessions.get(file)?.stamp !== stamp) {
       sessions.set(file, {
         ...(sessions.get(file) ?? { consumed: 0, baselinePending: false }),
@@ -171,6 +172,15 @@ function processSession(file) {
     return false
   }
   const messages = messagesOf(session) ?? []
+
+  // 会话压缩（宿主把长会话重写成「⟦deva:compaction⟧ 摘要 + 近期消息」）会让消息数骤减、
+  // 位点反超长度——这时旧位点没有意义，重置到当前末尾、不推送（压缩摘要不是新事件），
+  // 压缩后的首个事件按新位点正常判定。不能等长度涨回旧值自然恢复，那会整段漏推。
+  if (state.consumed > messages.length) {
+    debug(`${path.basename(file)} → 检测到会话压缩（位点 ${state.consumed} > ${messages.length}），位点重置、不推送`)
+    state.consumed = messages.length
+    if (!state.baselinePending) return true
+  }
 
   // 启动基线期没解析成功的文件（宿主正在写）：首次成功解析时补记基线、不推送——
   // 否则整段历史会被当成新增，旧回合的收尾被重放成 done。BACKFILL 例外：按 0 判定。

@@ -4,11 +4,14 @@
  *
  * 三个工作事件实时镜像到板子上（出表情脸 + 说一句话）：
  *
- *   需要授权   assistant 块 tool_use.name == ask_user（intent.kind == approval）
- *                                                        → silly  「Deva需要你授权」
- *   需要选择   assistant 块 tool_use.name == ask_user（普通提问）
+ *   需要授权   assistant 块 tool_use.name == ask_user（intent.kind == approval，
+ *              且卡未被回答）                                    → silly  「Deva需要你授权」
+ *   需要选择   assistant 块 tool_use.name == ask_user（普通提问，且卡未被回答）
  *                                                        → shocked「Deva需要你做出选择」
- *   一轮完成   会话末条 assistant 消息含正文 text 块        → excited「Deva任务已完成」
+ *   一轮完成   新增末条 assistant 纯文本（不含 tool_use）且带正文 → excited「Deva任务已完成」
+ *
+ * 判定只看位点之后的新增消息（classify 第二参数 consumedCount），不按当前状态整体重判；
+ * Deva 会把长会话压缩重写（⟦deva:compaction⟧），位点反超长度时由 watcher 重置（R1）。
  *
  * Deva 桌面端没有 hook / 插件挂载点（主进程无 ipcMain 的 hook 通道、无 CLI 自动化入口），
  * 但把所有会话明文落盘到 %USERPROFILE%\.deva\data\chats\sess_*.json。事件判定只能从
@@ -143,7 +146,9 @@ export function hasUserText(session) {
     if (!Array.isArray(message.content)) continue
     for (const block of message.content) {
       if (block?.type !== 'text' || typeof block.text !== 'string') continue
-      if (!block.text.startsWith('【')) return true
+      // 与字符串分支同一口径：trim 非空才算输入，空白块不算。
+      const text = block.text.trim()
+      if (text !== '' && !text.startsWith('【')) return true
     }
   }
   return false
