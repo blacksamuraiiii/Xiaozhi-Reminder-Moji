@@ -1,6 +1,6 @@
 # Xiaozhi-Reminder-Moji
 
-桌面提醒屏：一块 [movecall-moji-esp32s3](https://oshwhub.com/movecall/moji-xiaozhi-ai-derivative-editi)（1.28" 圆屏 ESP32-S3）跑小智语音助手，Hermes / DSH / WorkBuddy 的审批 / 提问 / 任务完成 / 定时提醒实时推上板子——出一张表情脸，说一句话。
+桌面提醒屏：一块 [movecall-moji-esp32s3](https://oshwhub.com/movecall/moji-xiaozhi-ai-derivative-editi)（1.28" 圆屏 ESP32-S3）跑小智语音助手，Hermes / DSH / WorkBuddy / Deva 的审批 / 提问 / 任务完成 / 定时提醒实时推上板子——出一张表情脸，说一句话。
 
 ## 架构
 
@@ -15,6 +15,9 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
    ├── HTTP POST /api/notify ← Hermes hooks（审批→silly / 提问→shocked / 完成→excited）
    │                          ← DSH 插件（agent/DSH）
    │                          ← WorkBuddy hooks（agent/WorkBuddy）
+   │                          ← Deva 常驻 watcher（agent/Deva，轮询会话落盘）
+   ├── 语音呼名：板子说「问一下 X …」→ voice_agents 分发
+   │    （Hermes 子进程；DSH / WorkBuddy / Deva 长轮询 /api/voice-task/next → /reply）
    └── cron 提醒任务（prompt 内嵌 curl，到点播报）
 ```
 
@@ -55,7 +58,10 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
    WorkBuddy 侧一行接线：`node agent\WorkBuddy\install.mjs`（写 `~/.workbuddy/settings.json` 的
    hooks，`--project` 可只装当前项目，`--uninstall` 摘除）；语音呼名加 `--with-voice`（常驻桥 +
    登录自启，另需在 WorkBuddy「插件 → 添加插件」指向 `agent\WorkBuddy`），详见 `agent/WorkBuddy/README.md`。
-   三路共用的接口、事件映射、缓存音频与安全规约见 `agent/README.md`（新增助手照此写）。
+   Deva 侧一行接线：`node agent\Deva\install.mjs`（常驻 watcher + 语音桥双自启；提醒即装即用，
+   语音呼名需先在 Deva 设置「Deva 手机版」配对一次：`node agent\Deva\voice-bridge.mjs --pair "<链接>"`），
+   详见 `agent/Deva/README.md`。
+   四路共用的接口、事件映射、缓存音频与安全规约见 `agent/README.md`（新增助手照此写）。
 5. **日常**：`start.bat` / `stop.bat` / `restart.bat` 双击起停；`server-enable.bat` / `server-disable.bat`
    管登录自启（Startup 文件夹零提权，装好后每次开机自动拉链）。对 Hermes 说「N 分钟后提醒我 X」即建提醒。
 
@@ -71,7 +77,7 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
 
 - 只写自己的两个文件：服务端 `data/.config.admin.yaml`（`load_config()` 深合并）与 `tools/relay-config.json`（relay 启动参数），不直接改主配置，PyYAML 重写不丢注释。
 - 保存是全局的、只提交改动过的键；保存后按提示重启中台/relay，或点「保存并重启」。
-- 通知音频是整句缓存（3 条动作 × n 个 agent），名字与动作一起合成，没有拼接停顿；面板只列三个动作（授权 / 询问 / 完成），每行可自定义播报文字，保存后自动重新生成 9 条音频。
+- 通知音频是整句缓存（3 条动作 × n 个 agent），名字与动作一起合成，没有拼接停顿；面板只列三个动作（授权 / 询问 / 完成），每行可自定义播报文字，保存后自动重新生成 12 条音频。
 - 详细说明见 `tools/admin/README.md`；本轮审核与实测记录见 `notes/评审-admin-panel-20261209.md`。
 
 ## 硬件
@@ -81,7 +87,7 @@ xiaozhi-server (WSL, int8 ONNX ASR + EdgeTTS + glm function_call)
 
 ## 版本
 
-- **v0.2.2（2026-12-18，正式版）**：语音呼名转本机 agent 三路收口——中台新增 `/api/voice-task/*` 长轮询任务中转与统一分发 `voice_agents`（配置驱动 queue/command、同一 source 一条在途、失败兜底话术）；接入 hermes（CLI 子进程 `--yolo --source tool`，hook 按会话 source 静默）、DSH（插件 v0.2.0 长轮询执行 + 会话静默）、WorkBuddy（常驻桥 `voice-bridge.mjs` + 插件模块 `hooks/index.js`，真宿主 functional hooks 未接 `agent.spawn`/`prompt.submit` 时改用 `$.model.complete` 单次问答，插件 v0.3.2）；呼名别名补句首引语、herme/work body 等写法（单字引语「对/和」已去掉）；ASR 识别后纠错与近期识别记录；固定话术缓存音频跟随当前 TTS 音色自动重生成（仅 EdgeTTS，切 provider 也重生成）；WorkBuddy 心跳会话状态细分（无活跃会话与没开着分开报错，播报「WorkBuddy 没有活跃会话，请先在 WorkBuddy 里说句话」）；句首引语与 herme 别名修复、首次唤醒即断链修复。**muse 评审修复**：坏配置（无 token 名字/别名、目标含反斜杠）容错不崩、呼名 `timeout_seconds` 钳 ≤110s 且命中先发识别文本+thinking 脸、外层取消清理（queue discard / 杀子进程组）、默认不自动放行（WB `WB_VOICE_AUTO_APPROVE=0`、DSH `voice.autoApprove=false`）、WB 去 `prompt.submit` 回退/心跳后台跑/租约 8s/`--check` 合成 source/`--once` 取锁、DSH 预算含 create/dispose 与回传重试、admin 音色跟随 provider、损坏 `.config.admin.yaml` 容错、`_alert` 失败计数重排。验证：`voice-selftest.mjs` 18 passed、pytest `test_voice_agents.py` 25 passed、服务端全量 pytest 427 passed / 5 skipped、WorkBuddy 呼名真机打通（12-18 14:05 呼名 wb → ok=True 播报「现在是下午两点零五分」）；评审修复后未真机复测。
+- **v0.3.0（2026-12-22，正式版）**：第四路接入 Deva（`agent/Deva/` v0.3.0）——Deva 无 hook/插件挂载点，用常驻 watcher 轮询 `~/.deva/data/chats/sess_*.json` 判定审批/提问/完成三事件（增量消息位点、纯文本收尾才算完成、会话压缩位点回退、语音会话跨进程静默）；语音呼名「问一下 Deva 现在几点」经中台 `voice_agents.deva`（queue / `source=deva`）→ `voice-bridge.mjs` 长轮询 → Deva 内置「手机版」远程通道（X25519+HKDF+ChaCha20-Poly1305，`node:crypto` 零依赖）开独立会话取回最终答案 → 中台只播答案一声；`install.mjs` 装 watcher + 语音桥双自启。中台侧补 Deva 三条固定话术映射与 `FIXED_NOTIFY_AGENTS` 行、三份 `deva_notify_*.wav` 入库；呼名 ASR 别名 `deva / diva / david / dave / dva / 德va / 迪瓦 / 迪娃 / 蒂瓦 / 德瓦 / 戴瓦`。真机验证：提醒 done / question / approval 三事件全部命中本地缓存音频；语音呼名两次回传 ok=True、只播答案一声、无提醒抢播；`DEVA_VOICE_ENABLED=0` 配置级关闭通过。遗留：语音任务内 `ask_user` 的 fail-fast 分支真机未触发（mock 19/19 覆盖）、一次约 55 秒超时未复现未定位（`DEVA_NOTIFY_DEBUG=1` 抓 `%TEMP%\deva-voice.log`）。
 - **v0.2.0-pre（2026-12-09，测试版）**：小智配置中台（5 标签：USB 连接 / 消息中台 / 模型与工具 / 提示词、唤醒回复与唤醒词 / 备份；含 CSRF 防护、备份防同秒覆盖、重启失败给手动命令）；通知音频改为整句缓存（3 动作 × n agent，整句合成无拼接停顿，面板只列 3 条动作、可展开改路径）；面板可改队列策略、唤醒回复预设、固定话术路径；天气插件修复公共 GeoAPI 路径（`/v2`）；USB 页新增重连 relay 与 USB 链路复位两个按钮。
 
 ## 致谢

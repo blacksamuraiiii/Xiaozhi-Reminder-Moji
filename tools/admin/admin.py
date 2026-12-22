@@ -150,7 +150,7 @@ FIXED_NOTIFY_AUDIO_DEFAULTS = {
 
 # 固定话术：3 动作 × n agent 的整句音频。面板只改三个动作的播报文字；
 # 保存后调 /api/regenerate-notify-audio，由 tools/gen-notify-audio.py 重合成
-# 全部 9 条（合成逻辑、静音参数只有那一份，这里只负责转交与报错）。
+# 全部 12 条（合成逻辑、静音参数只有那一份，这里只负责转交与报错）。
 NOTIFY_ACTION_KEYS = ("done", "approval", "clarify")
 FIXED_TEXT_DEFAULTS = {
     "done": "任务已完成",

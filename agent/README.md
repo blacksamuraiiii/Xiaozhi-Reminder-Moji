@@ -1,6 +1,6 @@
 # agent/ — 各助手接入件编写规范
 
-这里每个子目录对应一个宿主 agent（Hermes / DSH / WorkBuddy …），职责只有一个：
+这里每个子目录对应一个宿主 agent（Hermes / DSH / WorkBuddy / Deva），职责只有一个：
 把宿主的工作事件变成对本地中台的一次 HTTP 推送。它们不碰串口、不碰 WebSocket、不排队、
 不改宿主行为；中台（`xiaozhi-esp32-moji-server` 的 `notify_hub`）负责串行、断链与重试。
 
@@ -9,10 +9,10 @@ agent/
   hermes/      hook-notify.sh（Hermes hook）
   DSH/         宿主插件（index.js）
   WorkBuddy/   宿主插件（notify.mjs / install.mjs）
-  Deva/        常驻 watcher（notify.mjs / watcher.mjs / install.mjs）
+  Deva/        常驻 watcher + 语音桥（notify.mjs / watcher.mjs / voice-bridge.mjs / install.mjs）
 ```
 
-三路的固定话术音频不在这里生成：统一由 `tools/gen-notify-audio.py` 一次合成 9 条。
+四路的固定话术音频不在这里生成：统一由 `tools/gen-notify-audio.py` 一次合成 12 条（4 agent × 3 条动作）。
 
 ## 1. 接口契约
 
@@ -27,7 +27,7 @@ agent/
 | `device_id` | 否 | 只有一台在线时可省 |
 | `close_after` | 否 | 默认 `true`（说完断链）；提问类可传 `false` |
 
-事件到板子的映射（三路一致，脸与话术都是定案，不要各写各的）：
+事件到板子的映射（四路一致，脸与话术都是定案，不要各写各的）：
 
 | 事件 | emotion | text |
 |---|---|---|
@@ -50,7 +50,7 @@ agent/
 文件放中台 `config/assets/<name>_notify_{approval,clarify,done}.wav`，并在
 `core/handle/notifyHandle.py` 的 `FIXED_NOTIFY_AUDIO` 里加三条映射。
 
-生成规则（唯一实现 `tools/gen-notify-audio.py`，三路共用；面板重生成也调它，改动前先看它）：
+生成规则（唯一实现 `tools/gen-notify-audio.py`，四路共用；面板重生成也调它，改动前先看它）：
 
 - EdgeTTS 声线 `zh-CN-XiaoxiaoNeural`（与中台 `config.yaml` 的 `EdgeTTS.voice` 一致）；
 - 24 kHz、单声道、`pcm_s16le`；
