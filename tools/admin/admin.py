@@ -143,6 +143,9 @@ FIXED_NOTIFY_AUDIO_DEFAULTS = {
     "WorkBuddy任务已完成": "config/assets/workbuddy_notify_done.wav",
     "WorkBuddy需要你授权": "config/assets/workbuddy_notify_approval.wav",
     "WorkBuddy需要你做出选择": "config/assets/workbuddy_notify_clarify.wav",
+    "Deva任务已完成": "config/assets/deva_notify_done.wav",
+    "Deva需要你授权": "config/assets/deva_notify_approval.wav",
+    "Deva需要你做出选择": "config/assets/deva_notify_clarify.wav",
 }
 
 # 固定话术：3 动作 × n agent 的整句音频。面板只改三个动作的播报文字；

@@ -13,7 +13,7 @@
         [--voice zh-CN-XiaoxiaoNeural] [--out <中台>/config/assets] \
         [--texts '{"done": "...", "approval": "...", "clarify": "..."}']
 
---texts 供面板传自定义文字，缺键回落 ACTIONS 里的默认文字。9 条并发合成。
+--texts 供面板传自定义文字，缺键回落 ACTIONS 里的默认文字。12 条并发合成。
 
 输出（24 kHz 单声道 wav，与板子输出采样率一致；文件名与服务端
 notifyHandle.FIXED_NOTIFY_AUDIO 的默认映射逐字对应）：
@@ -21,6 +21,7 @@ notifyHandle.FIXED_NOTIFY_AUDIO 的默认映射逐字对应）：
     hook_notify_done.wav       hook_notify_approval.wav       hook_notify_clarify.wav
     dsh_notify_done.wav        dsh_notify_approval.wav        dsh_notify_clarify.wav
     workbuddy_notify_done.wav  workbuddy_notify_approval.wav  workbuddy_notify_clarify.wav
+    deva_notify_done.wav       deva_notify_approval.wav       deva_notify_clarify.wav
 
 新增 agent：在 AGENTS 里加一行（名字, 名字与动作之间的分隔符, 文件名前缀），
 重跑本脚本，并把 3 条文本加进 notifyHandle.FIXED_NOTIFY_AUDIO。
@@ -40,6 +41,7 @@ AGENTS = [
     ("Hermes", " ", "hook_notify"),
     ("DSH", "", "dsh_notify"),
     ("WorkBuddy", "", "workbuddy_notify"),
+    ("Deva", "", "deva_notify"),
 ]
 ACTIONS = [
     ("任务已完成", "done"),
@@ -135,7 +137,7 @@ async def main():
             text = custom.get(stem) or default_text
             jobs.append((f"{agent}{sep}{text}", os.path.join(out_dir, f"{prefix}_{stem}.wav")))
 
-    # 并发合成：9 条各自付 EdgeTTS 一轮往返，串行约 20 秒，并发约 5 秒。
+    # 并发合成：每条各自付 EdgeTTS 一轮往返，串行约 20 秒，并发约 5 秒。
     results = await asyncio.gather(
         *(synth(text, path, args.voice, ffmpeg) for text, path in jobs),
         return_exceptions=True,

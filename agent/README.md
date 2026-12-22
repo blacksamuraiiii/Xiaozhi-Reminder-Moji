@@ -9,6 +9,7 @@ agent/
   hermes/      hook-notify.sh（Hermes hook）
   DSH/         宿主插件（index.js）
   WorkBuddy/   宿主插件（notify.mjs / install.mjs）
+  Deva/        常驻 watcher（notify.mjs / watcher.mjs / install.mjs）
 ```
 
 三路的固定话术音频不在这里生成：统一由 `tools/gen-notify-audio.py` 一次合成 9 条。
@@ -22,7 +23,7 @@ agent/
 | `text` | 是 | 1–500 字，**必须与中台缓存话术逐字一致**才会命中缓存 |
 | `emotion` | 否 | 28 个合法表情名之一，默认 `neutral` |
 | `kind` | 否 | `speak`（默认）/ `silent`（只出脸+显示，不发声） |
-| `source` | 否 | 固定小写名，只进日志：`hermes-hook` / `dsh` / `workbuddy` |
+| `source` | 否 | 固定小写名，只进日志：`hermes-hook` / `dsh` / `workbuddy` / `deva` |
 | `device_id` | 否 | 只有一台在线时可省 |
 | `close_after` | 否 | 默认 `true`（说完断链）；提问类可传 `false` |
 
@@ -34,7 +35,7 @@ agent/
 | 需要用户做选择 | `shocked` | `<Name> 需要你做出选择` |
 | 一轮任务完成 | `excited` | `<Name> 任务已完成` |
 
-`<Name>` 用宿主自己的短名：`Hermes` / `DSH` / `WorkBuddy`。子代理、cron、gadget 会话与
+`<Name>` 用宿主自己的短名：`Hermes` / `DSH` / `WorkBuddy` / `Deva`。子代理、cron、gadget 会话与
 取消/失败的一轮一律不推。
 
 ## 2. 密钥
@@ -66,7 +67,7 @@ agent/
 - 推送超时 2 秒；中台不在线、密钥缺失、板子离线都只写调试日志（默认关闭），
   **绝不阻塞宿主、绝不改宿主退出码、stdout 保持干净**。
 - 同一动作的重复事件（如 WorkBuddy 的 Notification + PermissionRequest）在插件侧 8 秒内去重。
-- 调试开关：`HERMES_*` / `DSH_*` / `WB_NOTIFY_DEBUG=1`，日志默认写 tmp。
+- 调试开关：`HERMES_*` / `DSH_*` / `WB_NOTIFY_DEBUG=1` / `DEVA_NOTIFY_DEBUG=1`，日志默认写 tmp。
 
 ## 5. 新接入一个助手
 
@@ -77,3 +78,8 @@ agent/
 5. 语法自检：`bash -n`、`node --check`、JSON 解析；grep 一遍确认无密钥/内网 IP/MAC。
 6. 真机验收：连发两条提醒（第二条复用连接）、**连接后第一条首字不颤**、插话打不断、
    `/api/sessions` 的 `pending` / `failed` 归零。
+
+接入方式按宿主能力分两档：Hermes / DSH / WorkBuddy 有 hook / 插件挂载点，事件入口跑在宿主
+进程里；Deva 没有（主进程无 hook 通道、无插件格式），退而求其次——常驻 watcher 轮询它的
+会话落盘（`~/.deva/data/chats/sess_*.json`）判定同样的三事件（见 `agent/Deva/README.md`
+「为什么是轮询会话落盘」）。话术、表情、密钥解析、fire-and-forget 与去重的口径四路一致。
