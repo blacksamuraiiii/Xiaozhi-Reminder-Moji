@@ -261,8 +261,10 @@ export function loadSession(file) {
 
 /* ────────────────────────── 推送 ────────────────────────── */
 
-/** 去重状态放临时目录：watcher 重启、--explain 之外的所有入口共用。 */
+/** 去重状态放临时目录：watcher 重启、--explain 之外的所有入口共用（DEVA_NOTIFY_STATE_FILE 可覆盖，测试用）。 */
 function stateFile() {
+  const override = envStr('DEVA_NOTIFY_STATE_FILE')
+  if (override !== '') return override
   return path.join(os.tmpdir(), 'deva-notify-state.json')
 }
 

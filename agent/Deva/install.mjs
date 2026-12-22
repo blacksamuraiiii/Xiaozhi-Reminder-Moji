@@ -22,7 +22,13 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const WATCHER = path.join(HERE, 'watcher.mjs')
+const VOICE_BRIDGE = path.join(HERE, 'voice-bridge.mjs')
 const STARTUP_VBS = 'DevaNotifyWatcher.vbs'
+const STARTUP_VBS_VOICE = 'DevaVoiceBridge.vbs'
+
+/** 两个常驻进程的单实例锁（卸载时按锁里的 pid 停进程）。 */
+const WATCHER_LOCK = path.join(os.tmpdir(), 'deva-notify-watcher.lock')
+const VOICE_LOCK = path.join(os.tmpdir(), 'deva-voice-bridge.lock')
 
 const argv = process.argv.slice(2)
 const dryRun = argv.includes('--dry-run')
@@ -34,27 +40,34 @@ function nodeBin() {
 }
 
 /** 登录自启的隐藏启动器（Startup 文件夹，零提权）。 */
-function startupLauncherPath() {
+function startupLauncherPath(name = STARTUP_VBS) {
   const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')
-  return path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', STARTUP_VBS)
+  return path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', name)
 }
 
-function launcherText() {
+/**
+ * 启动器内容。voice 桥把安装时的 DEVA_VOICE_ENABLED 现值烘进 VBS（PROCESS 环境变量
+ * 会被启动的子进程继承）：持久关语音用 `DEVA_VOICE_ENABLED=0 node install.mjs` 重装，
+ * 临时关直接 `node voice-bridge.mjs --stop`。
+ */
+function launcherText(script, comment, extraEnv = {}) {
   const node = nodeBin()
-  return [
+  const lines = [
     "' Xiaozhi Reminder Moji - Deva notify watcher (hidden launcher)",
-    "' 登录后隐藏启动常驻 watcher：轮询 ~/.deva/data/chats 会话落盘，",
-    "' 把 Deva 的审批/提问/完成三事件推到小智提醒板（agent/Deva/notify.mjs）。",
+    `' 登录后隐藏启动常驻进程：${comment}`,
     'Set sh = CreateObject("WScript.Shell")',
-    `sh.Run """${node}"" ""${WATCHER}""", 0, False`,
-    '',
-  ].join('\r\n')
+  ]
+  for (const [name, value] of Object.entries(extraEnv)) {
+    lines.push(`sh.Environment("PROCESS")("${name}") = "${value}"`)
+  }
+  lines.push(`sh.Run """${node}"" ""${script}""", 0, False`, '')
+  return lines.join('\r\n')
 }
 
-/** 立即拉起 watcher（隐藏窗口、脱离当前进程）；已有实例时新实例会自己退出。 */
-function startWatcher() {
-  if (!fs.existsSync(WATCHER)) throw new Error(`watcher 脚本不存在：${WATCHER}`)
-  const child = spawn(nodeBin(), [WATCHER], {
+/** 立即拉起常驻脚本（隐藏窗口、脱离当前进程）；脚本自带单实例锁，重复拉起会自己退出。 */
+function startScript(script) {
+  if (!fs.existsSync(script)) throw new Error(`脚本不存在：${script}`)
+  const child = spawn(nodeBin(), [script], {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
@@ -63,9 +76,8 @@ function startWatcher() {
   child.unref()
 }
 
-/** 按单实例锁里的 pid 停掉 watcher；taskkill 失败时保留锁文件（别把还活着的实例解锁）。 */
-function stopWatcher() {
-  const lockFile = path.join(os.tmpdir(), 'deva-notify-watcher.lock')
+/** 按单实例锁里的 pid 停进程；taskkill 失败时保留锁文件（别把还活着的实例解锁）。 */
+function stopByLock(lockFile) {
   let lock = null
   try {
     lock = JSON.parse(fs.readFileSync(lockFile, 'utf8'))
@@ -85,30 +97,54 @@ function stopWatcher() {
       }
       return `${out.stdout ?? ''}`.trim()
     }
-    return `停止 watcher 失败（taskkill 退出码 ${status}），保留锁文件`
+    return `停止失败（taskkill 退出码 ${status}），保留锁文件`
   } catch (error) {
-    return `停止 watcher 失败：${error?.message ?? String(error)}`
+    return `停止失败：${error?.message ?? String(error)}`
   }
 }
 
+/** 停掉 watcher 与语音桥两个常驻进程，返回给用户的汇报文本。 */
+function stopProcesses() {
+  const reports = [
+    ['watcher', WATCHER_LOCK],
+    ['语音桥', VOICE_LOCK],
+  ]
+  const lines = []
+  for (const [name, lockFile] of reports) {
+    const message = stopByLock(lockFile)
+    if (message !== '') lines.push(`${name}：${message}`)
+  }
+  return lines.join('\n')
+}
+
 function installAutostart() {
-  const vbs = startupLauncherPath()
-  fs.mkdirSync(path.dirname(vbs), { recursive: true })
-  fs.writeFileSync(vbs, launcherText())
-  return vbs
+  const voiceEnv = process.env.DEVA_VOICE_ENABLED === '0' ? { DEVA_VOICE_ENABLED: '0' } : {}
+  const written = [
+    [startupLauncherPath(STARTUP_VBS), launcherText(WATCHER, '轮询 ~/.deva/data/chats 会话落盘，把 Deva 的审批/提问/完成三事件推到小智提醒板（agent/Deva/notify.mjs）')],
+    [startupLauncherPath(STARTUP_VBS_VOICE), launcherText(VOICE_BRIDGE, '长轮询中台语音任务（问一下 Deva …），经 Deva 手机版远程通道投递执行并回传（agent/Deva/voice-bridge.mjs）', voiceEnv)],
+  ]
+  for (const [file, text] of written) {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, text)
+  }
+  return written.map(([file]) => file)
 }
 
 function removeAutostart() {
-  const vbs = startupLauncherPath()
-  if (!fs.existsSync(vbs)) return false
-  fs.rmSync(vbs, { force: true })
-  return true
+  const removed = []
+  for (const name of [STARTUP_VBS, STARTUP_VBS_VOICE]) {
+    const file = startupLauncherPath(name)
+    if (!fs.existsSync(file)) continue
+    fs.rmSync(file, { force: true })
+    removed.push(file)
+  }
+  return removed
 }
 
-/** 判断单实例锁当前是否锁着一个活着的 watcher（tasklist 探测 pid 是否存在）。 */
-function watcherAlive() {
+/** 判断单实例锁当前是否锁着一个活着的进程（tasklist 探测 pid 是否存在）。 */
+function processAlive(lockFile) {
   try {
-    const lock = JSON.parse(fs.readFileSync(path.join(os.tmpdir(), 'deva-notify-watcher.lock'), 'utf8'))
+    const lock = JSON.parse(fs.readFileSync(lockFile, 'utf8'))
     const pid = Number(lock?.pid)
     if (!Number.isInteger(pid) || pid <= 0) return false
     const out = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
@@ -124,15 +160,16 @@ function watcherAlive() {
 
 function main() {
   if (uninstall) {
-    const stopped = stopWatcher()
+    const stopped = stopProcesses()
     if (stopped) process.stdout.write(`${stopped}\n`)
-    // R6：watcher 还活着（taskkill 停不掉）时不删自启——下次登录它还会被拉起来。
-    if (watcherAlive()) {
-      process.stdout.write('watcher 进程停不掉，保留自启（请手工处理后再 --uninstall）\n')
+    // R6：还有进程活着（taskkill 停不掉）时不删自启——下次登录它们还会被拉起来。
+    if (processAlive(WATCHER_LOCK) || processAlive(VOICE_LOCK)) {
+      process.stdout.write('仍有常驻进程停不掉，保留自启（请手工处理后再 --uninstall）\n')
       return
     }
-    if (removeAutostart()) {
-      process.stdout.write(`已删除自启：${startupLauncherPath()}\n`)
+    const removed = removeAutostart()
+    if (removed.length > 0) {
+      for (const file of removed) process.stdout.write(`已删除自启：${file}\n`)
     } else {
       process.stdout.write('本来就没有自启，无需删除\n')
     }
@@ -140,16 +177,20 @@ function main() {
   }
 
   if (dryRun) {
-    process.stdout.write(`[dry-run] 会写自启：${startupLauncherPath()}\n${launcherText()}`)
-    if (!noStart) process.stdout.write(`[dry-run] 会立即拉起：${WATCHER}\n`)
+    process.stdout.write(`[dry-run] 会写自启：${startupLauncherPath(STARTUP_VBS)}\n${launcherText(WATCHER, '（watcher 说明见 launcherText 调用处）')}`)
+    process.stdout.write(`[dry-run] 会写自启：${startupLauncherPath(STARTUP_VBS_VOICE)}\n${launcherText(VOICE_BRIDGE, '（语音桥说明见 launcherText 调用处）', process.env.DEVA_VOICE_ENABLED === '0' ? { DEVA_VOICE_ENABLED: '0' } : {})}`)
+    if (!noStart) {
+      process.stdout.write(`[dry-run] 会立即拉起：${WATCHER}\n[dry-run] 会立即拉起：${VOICE_BRIDGE}\n`)
+    }
     return
   }
 
-  const vbs = installAutostart()
-  process.stdout.write(`已写自启：${vbs}\n`)
+  const files = installAutostart()
+  for (const file of files) process.stdout.write(`已写自启：${file}\n`)
   if (!noStart) {
-    startWatcher()
-    process.stdout.write('已拉起 watcher（日志见 %TEMP%\\deva-notify.log，需 DEVA_NOTIFY_DEBUG=1）\n')
+    startScript(WATCHER)
+    startScript(VOICE_BRIDGE)
+    process.stdout.write('已拉起 watcher 与语音桥（日志见 %TEMP%\\deva-notify.log / deva-voice.log，需 DEVA_NOTIFY_DEBUG=1）\n')
   }
 }
 

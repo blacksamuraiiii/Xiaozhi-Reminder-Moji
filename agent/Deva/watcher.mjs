@@ -35,11 +35,12 @@ import {
   messagesOf,
   push,
 } from './notify.mjs'
+import { isVoiceSession } from './voice-sessions.mjs'
 
 const TAG = '[xiaozhi-notify]'
 
-/** 单实例锁文件与新鲜度：超时没刷新视为上一个 watcher 已死，可接管。 */
-const LOCK_FILE = path.join(os.tmpdir(), 'deva-notify-watcher.lock')
+/** 单实例锁文件与新鲜度：超时没刷新视为上一个 watcher 已死，可接管（DEVA_NOTIFY_LOCK_FILE 可覆盖，测试用）。 */
+const LOCK_FILE = process.env.DEVA_NOTIFY_LOCK_FILE?.trim() || path.join(os.tmpdir(), 'deva-notify-watcher.lock')
 const LOCK_STALE_MS = 30_000
 
 function envInt(name, fallback) {
@@ -166,6 +167,20 @@ function changedSessions() {
 function processSession(file) {
   const state = sessions.get(file)
   if (state === undefined) return false
+
+  // 语音轮次静默（计划书 §4.3）：语音任务会话不推三事件，位点持续消费到当前末尾。
+  // voice-bridge 收尾时等落盘写完（archive + 1.6s ≥ 两个轮询间隔）才解除标记，旧轮次
+  // 不会重放成 done；进程被杀残留的标记按 5 分钟 TTL 自然失效。
+  if (isVoiceSession(path.basename(file, '.json'))) {
+    const session = loadSession(file)
+    const messages = session === null ? null : messagesOf(session)
+    if (Array.isArray(messages) && messages.length > state.consumed) {
+      state.consumed = messages.length
+    }
+    debug(`${path.basename(file)} → 语音任务会话，静默（位点 ${state.consumed}）`)
+    return true
+  }
+
   const session = loadSession(file)
   if (session === null) {
     debug(`会话文件暂不可解析（可能写入中），下轮重扫：${path.basename(file)}`)
