@@ -1,5 +1,5 @@
 #!/bin/bash
-# Hermes hook 通知弹窗脚本（v1.0 — 语音呼名会话静默，按专用 source 判定）
+# Hermes hook 通知弹窗脚本（v1.0 — 语音呼名会话静默，按 source=tool + VOICE_HINT 判定）
 # 读取 stdin JSON 判断是否弹窗及弹窗内容
 #
 # 用法: hook-notify.sh        ← 不再传参数，脚本自判断
