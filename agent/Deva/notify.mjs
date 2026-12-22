@@ -133,23 +133,30 @@ export function messagesOf(session) {
  * listing 块虽也挂在 user 消息上，但 text 里有固定标注，不算用户的真实输入。
  * content 有两种落盘形态：数组（text 块）与字符串（整条就是用户输入）——同一口径：
  * trim 非空且不以「【」开头。
+ */
+export function isUserInput(message) {
+  if (message?.role !== 'user') return false
+  if (typeof message.content === 'string') {
+    const text = message.content.trim()
+    return text !== '' && !text.startsWith('【')
+  }
+  if (!Array.isArray(message.content)) return false
+  for (const block of message.content) {
+    if (block?.type !== 'text' || typeof block.text !== 'string') continue
+    // 与字符串分支同一口径：trim 非空才算输入，空白块不算。
+    const text = block.text.trim()
+    if (text !== '' && !text.startsWith('【')) return true
+  }
+  return false
+}
+
+/**
+ * 会话里有没有用户本人的输入。
  * 只有真实用户输入的会话才算交互会话（task.prompt 直发的定时回合没有）。
  */
 export function hasUserText(session) {
   for (const message of messagesOf(session) ?? []) {
-    if (message?.role !== 'user') continue
-    if (typeof message.content === 'string') {
-      const text = message.content.trim()
-      if (text !== '' && !text.startsWith('【')) return true
-      continue
-    }
-    if (!Array.isArray(message.content)) continue
-    for (const block of message.content) {
-      if (block?.type !== 'text' || typeof block.text !== 'string') continue
-      // 与字符串分支同一口径：trim 非空才算输入，空白块不算。
-      const text = block.text.trim()
-      if (text !== '' && !text.startsWith('【')) return true
-    }
+    if (isUserInput(message)) return true
   }
   return false
 }
@@ -220,10 +227,11 @@ export function classify(session, consumedCount = 0) {
 
   const hasAsk = toolUsesOf(assistantMessage).includes('ask_user')
   if (hasAsk) {
-    // 新增部分里有没有这张卡之后的 user 消息：有则答案已落盘，不算「还在等」。
+    // 新增部分里有没有这张卡之后的真实用户消息：有则答案已落盘，不算「还在等」。
+    // listing 型 user 消息（【开头）不是用户的回答，不能把未答的审批卡判成已答。
     const answeredAfter = messages
       .slice(lastAssistant + 1)
-      .some((message) => message?.role === 'user')
+      .some((message) => isUserInput(message))
     if (!answeredAfter) {
       if (isApprovalAsk(assistantMessage)) return 'approval'
       return 'question'

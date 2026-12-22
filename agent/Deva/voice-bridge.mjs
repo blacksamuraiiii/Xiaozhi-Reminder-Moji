@@ -2,7 +2,7 @@
 /**
  * Deva 语音呼名桥接 —— 常驻侧（长轮询中台 + Deva 内置手机版远程通道投递执行）。
  *
- * 链路（计划书 notes/任务计划-Deva语音呼名-20261222.md）：
+ * 链路（设计见 agent/Deva/README.md「语音呼名转 Deva」节）：
  *   板子「问一下 Deva 现在几点」
  *     → 中台 voice_agents.deva 登记语音任务（source=deva，mode=queue）
  *     → 本进程 GET /api/voice-task/next?source=deva&wait=20 取走
@@ -93,6 +93,10 @@ export function readConfig(env = process.env) {
   const budgetMs = Number.isFinite(rawBudget) && rawBudget >= 1000 ? rawBudget : 55_000
   const rawPoll = Number(envStr2(env, 'DEVA_VOICE_POLL_MS') || '1000')
   const pollMs = Number.isFinite(rawPoll) && rawPoll >= 200 ? rawPoll : 1000
+  // 与 watcher 的轮询间隔同源（DEVA_NOTIFY_POLL_MS）：解除语音会话静默标记前
+  // 必须等 watcher 至少跑过一轮并消费到位点（≥ 2 个间隔），否则它会把旧轮次补推成 done。
+  const rawWatcherPoll = Number(envStr2(env, 'DEVA_NOTIFY_POLL_MS') || '800')
+  const watcherPollMs = Number.isFinite(rawWatcherPoll) && rawWatcherPoll >= 200 ? rawWatcherPoll : 800
   const stateDir = envStr2(env, 'DEVA_VOICE_STATE_DIR') || os.tmpdir()
   return {
     enabled: envFlag(env, 'DEVA_VOICE_ENABLED', true),
@@ -105,6 +109,7 @@ export function readConfig(env = process.env) {
     waitSeconds,
     budgetMs,
     pollMs,
+    settleWaitMs: Math.max(600, watcherPollMs * 2),
     replyTimeoutMs: 5000,
     stateDir,
     debug: envStr2(env, 'DEVA_NOTIFY_DEBUG') === '1',
@@ -324,15 +329,24 @@ export function readTurnState(sessionId, sinceCount) {
 export function createVoiceTurnExecutor({ config, log }) {
   const remoteTimeout = Math.max(5000, Math.round(config.budgetMs / 3))
 
-  /** 一次连接 + 新会话 + 提交；返回执行所需的全部句柄。 */
+  /** 一次连接 + 新会话 + 提交；返回执行所需的全部句柄。
+   *  三段等待（handshake/new/send）都按 deadlineAt 钳制：预算不是名义值，是硬上限。 */
   async function openTurn(text, deadlineAt) {
     const creds = readRemoteCredentials()
     if (creds === null) throw new Error('尚未配对：先在 Deva 设置「Deva 手机版」复制配对串，跑 node voice-bridge.mjs --pair "<链接>"')
+    const leftMs = () => deadlineAt - Date.now()
+    const waitCap = () => {
+      const left = leftMs()
+      if (left <= 0) throw new Error('语音任务预算已用完（超时）')
+      return Math.min(remoteTimeout, left)
+    }
+    if (leftMs() <= 0) throw new Error('语音任务预算已用完（超时）')
     const { conn, secure } = await handshake({
       wsUrl: config.wsUrl,
       deviceId: creds.device,
       deviceKey: creds.key,
       kind: 'resume',
+      timeoutMs: leftMs(),
     })
     const stream = createFrameStream()
     let broken = false
@@ -350,7 +364,7 @@ export function createVoiceTurnExecutor({ config, log }) {
     conn.on('close', onClose)
 
     const sid = generateSessionId()
-    const remaining = deadlineAt - Date.now()
+    let marked = false
     try {
       // 新建独立会话（persona 可选；model 由 persona/默认模型决定）
       const newRid = randomHex32()
@@ -362,18 +376,19 @@ export function createVoiceTurnExecutor({ config, log }) {
       }))
       await stream.wait(
         (frame) => (frame?.t === 'created' && frame.rid === newRid) || frame?.t === 'err',
-        remoteTimeout,
+        waitCap(),
         '新建会话超时（Deva 没有回应）',
       )
       // 提交前先写静默标记（§4.3）：宿主在 new 时就会落盘会话文件（空消息），标记必须先于
       // 第一条用户消息落盘，watcher 才不会把这轮当普通会话推事件。
       markVoiceSession(sid)
+      marked = true
       // send 提交任务文本（cid 关联 sent 回执）
       const cid = randomHex32()
       conn.send(secure.send({ t: 'send', sid, text, cid }))
       const sent = await stream.wait(
         (frame) => (frame?.t === 'sent' && frame.cid === cid) || frame?.t === 'err',
-        remoteTimeout,
+        waitCap(),
         '提交任务超时（Deva 没有回应）',
       )
       if (sent.t === 'err' || sent.ok !== true) {
@@ -384,6 +399,9 @@ export function createVoiceTurnExecutor({ config, log }) {
       return { conn, secure, stream, sid, isBroken: () => broken, cleanup: () => conn.close() }
     } catch (error) {
       conn.close()
+      if (marked) {
+        try { unmarkVoiceSession(sid) } catch { /* 忽略 */ }
+      }
       throw error
     }
   }
@@ -391,17 +409,33 @@ export function createVoiceTurnExecutor({ config, log }) {
   return async function execute(task, { budgetMs, signal }) {
     const deadlineAt = Date.now() + budgetMs
     let turn = null
-    const sid = () => turn?.sid ?? ''
+    let outcome = null
+    /** 回传之后再收尾：归档会话（列表里不留一串「语音：…」）→ 等 watcher 消费到位点 → 解除静默标记（§4.3）。 */
+    const finalize = async () => {
+      if (turn === null) return
+      const { conn, secure, stream, sid } = turn
+      try {
+        const archiveRid = randomHex32()
+        conn.send(secure.send({ t: 'archive', rid: archiveRid, sid, archived: true }))
+        await stream.wait((frame) => frame?.t === 'result' && frame.rid === archiveRid, 3000, '').catch(() => {})
+        // 必须 ≥ 2 个 watcher 轮询间隔，watcher 才有机会在静默标记下把位点吃到末尾
+        await sleep(config.settleWaitMs)
+      } catch {
+        // 归档失败不影响回传
+      }
+      conn.close()
+      try { unmarkVoiceSession(sid) } catch { /* 忽略 */ }
+      turn = null
+    }
     try {
       turn = await openTurn(task.text, deadlineAt)
     } catch (error) {
       log.warn(`远程通道连接失败：${errorText(error)}`)
-      return { ok: false, error: 'Deva 远程通道不可用（未配对或 Deva 未运行）' }
+      return { outcome: { ok: false, error: 'Deva 远程通道不可用（未配对或 Deva 未运行）' }, finalize }
     }
 
     const { conn, secure, stream } = turn
     const sessionId = turn.sid
-    let outcome = null
     const answeredKeys = new Set()
     try {
       // 会话是本进程新建的（sid 随机、无历史），基线恒 0：classify 从第一条消息判起。
@@ -460,18 +494,7 @@ export function createVoiceTurnExecutor({ config, log }) {
       outcome = { ok: false, error: '语音任务执行失败' }
     }
 
-    // 收尾：归档会话（列表里不留一串「语音：…」）、等落盘写完、解除静默标记（§4.3）
-    try {
-      const archiveRid = randomHex32()
-      conn.send(secure.send({ t: 'archive', rid: archiveRid, sid: sessionId, archived: true }))
-      await stream.wait((frame) => frame?.t === 'result' && frame.rid === archiveRid, 3000, '').catch(() => {})
-      await sleep(600)
-    } catch {
-      // 归档失败不影响回传
-    }
-    conn.close()
-    try { unmarkVoiceSession(sessionId) } catch { /* 忽略 */ }
-    return outcome
+    return { outcome, finalize }
   }
 }
 
@@ -533,8 +556,9 @@ export async function pollOnce(config, log) {
   if (typeof task.id !== 'string' || task.id === '' || typeof task.text !== 'string' || task.text.trim() === '') {
     throw new Error('任务格式异常（缺 id 或 text）')
   }
-  const result = await runTaskWithTimeout(config, log, task)
+  const { result, finalize } = await runTaskWithTimeout(config, log, task)
   await postReply(config, log, task.id, result)
+  await finalize()
   return { task: true }
 }
 
@@ -549,8 +573,11 @@ async function runTaskWithTimeout(config, log, task) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(new Error('语音任务超时')), budgetMs)
   let result
+  let finalize = async () => {}
   try {
-    result = await execute(task, { budgetMs, signal: controller.signal })
+    const executed = await execute(task, { budgetMs, signal: controller.signal })
+    result = executed.outcome
+    finalize = executed.finalize
   } catch (error) {
     log.warn(`任务 ${task.id.slice(0, 8)} 执行异常：${errorText(error)}`)
     result = { ok: false, error: '语音任务执行失败' }
@@ -560,7 +587,7 @@ async function runTaskWithTimeout(config, log, task) {
   const seconds = ((Date.now() - startedAt) / 1000).toFixed(1)
   if (result?.ok) log.info(`任务 ${task.id.slice(0, 8)} 完成（${seconds}s，${String(result.text ?? '').trim().length} 字）`)
   else log.warn(`任务 ${task.id.slice(0, 8)} 结束（${seconds}s）：${result?.error ?? '未完成'}`)
-  return result
+  return { result, finalize }
 }
 
 /** 常驻轮询循环：空闲才取；失败按 2s → 5s 上限退避，成功一次即重置；不刷屏。 */
@@ -597,8 +624,9 @@ async function pollLoop(config, log) {
         const task = res.body.task
         if (task !== null && task !== undefined) {
           if (typeof task.id === 'string' && task.id !== '' && typeof task.text === 'string' && task.text.trim() !== '') {
-            const result = await runTaskWithTimeout(config, log, task)
+            const { result, finalize } = await runTaskWithTimeout(config, log, task)
             await postReply(config, log, task.id, result)
+            await finalize()
           } else {
             log.warn('忽略格式异常的语音任务（缺 id 或 text）')
           }

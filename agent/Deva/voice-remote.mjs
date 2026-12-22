@@ -124,11 +124,14 @@ export function createChannel(sendKey, recvKey) {
  * @param {string} [opts.kind]       'resume'（缺省）或 'pair'
  * @returns {{ conn: object, secure: object, paired?: {device: string, key: string} }}
  */
-export async function handshake({ wsUrl, deviceId, deviceKey, kind = 'resume' }) {
+export async function handshake({ wsUrl, deviceId, deviceKey, kind = 'resume', timeoutMs = HANDSHAKE_TIMEOUT_MS }) {
   if (kind !== 'resume' && kind !== 'pair') throw new Error(`未知的握手方式：${kind}`)
   if (typeof deviceId !== 'string' || deviceId === '' || typeof deviceKey !== 'string' || deviceKey === '') {
     throw new Error('缺少 deviceId / deviceKey（resume 需已配对；pair 需给配对串）')
   }
+  const totalMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? Math.min(timeoutMs, HANDSHAKE_TIMEOUT_MS) : HANDSHAKE_TIMEOUT_MS
+  const deadlineAt = Date.now() + totalMs
+  const left = () => Math.max(1, deadlineAt - Date.now())
   const secret = b64uDecode(deviceKey)
   if (secret.length !== 32) throw new Error('deviceKey/ticket secret 解出不是 32 字节')
 
@@ -139,13 +142,13 @@ export async function handshake({ wsUrl, deviceId, deviceKey, kind = 'resume' })
   const socket = new WebSocket(wsUrl)
   const conn = wireSocket(socket)
   try {
-    await conn.waitOpen()
+    await conn.waitOpen(left())
     // 明文 hi（客户端 → 桌面）
     conn.send({ t: 'hi', v: CRYPTO_VERSION, k: kind, id: deviceId, e: b64u(pubRaw), n: b64u(nonce) })
     const reply = await waitFrame(
       conn,
       (frame) => frame?.t === 'hi' || frame?.t === 'err' || frame?.t === 'removed',
-      HANDSHAKE_TIMEOUT_MS,
+      left(),
       '握手超时（Deva 手机版服务没响应，确认已配对且 Deva 在运行）',
     )
     if (reply.t === 'err') throw new Error(`握手被拒（${reply.code ?? 'err'}）：${reply.message ?? ''}`.trim())
@@ -179,7 +182,7 @@ export async function handshake({ wsUrl, deviceId, deviceKey, kind = 'resume' })
         const frame = await waitFrame(
           conn,
           (f) => f?.t === 'x' || f?.t === 'err' || f?.t === 'removed',
-          HANDSHAKE_TIMEOUT_MS,
+          left(),
           kind === 'pair' ? '配对未完成（桌面没有回应）' : '登录未完成（桌面没有回应）',
         )
         if (frame.t === 'removed') throw new Error('设备已被桌面端移除，请重新配对')

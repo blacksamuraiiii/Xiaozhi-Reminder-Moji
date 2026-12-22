@@ -1,5 +1,5 @@
 #!/bin/bash
-# Hermes hook 通知弹窗脚本（v0.8 — 语音桥接会话静默）
+# Hermes hook 通知弹窗脚本（v1.0 — 语音呼名会话静默，按专用 source 判定）
 # 读取 stdin JSON 判断是否弹窗及弹窗内容
 #
 # 用法: hook-notify.sh        ← 不再传参数，脚本自判断
@@ -23,6 +23,11 @@
 # v0.8 (2026-12-17): 小智语音呼名一次性调用（hermes_bridge 起的 `hermes chat -q ... --source tool`）
 #   全事件静默：回答由桥接自己播报，审批走 --yolo、headless 下不调 clarify，不再弹窗/推板子。
 #   环境变量传不进 hook 子进程（hook 跑在 gateway 进程），按 session_id 查 state.db 的 source 判断。
+# v0.9 (2026-12-18): 三类弹窗文案固定且与板子语音逐字一致（完成任务已完成 / 授权需要你授权 /
+#   选择需要你做出选择）；授权不再拼接待审批命令/描述；
+#   popup 改成分参数调用 cmd.exe，弹窗文字不再带双引号。
+# v1.0 (2026-12-22): 静默口径收窄——语音呼名调用改用专用 source `xiaozhi-voice`
+#   （中台 voice_agents.hermes.args 的 --source），不再匹配所有 source=tool 的会话（muse 评审）。
 
 STDIN=$(cat)
 
@@ -52,7 +57,8 @@ notify_board() {
         -d "$PAYLOAD" >/dev/null 2>&1 || true
 }
 
-# Windows 弹窗：msg 会被待审批命令里的引号/&/| 破掉引号，先压平并转义。
+# Windows 弹窗：参数分开传，不经一层嵌套引号。以前写 cmd.exe /c "msg * \"$text\""，
+# WSL 互操作把内层引号转义成 \"，cmd 原样交给 msg，弹窗文字就带上了双引号。
 popup() {
     local text="${1//$'\n'/  }"
     text="${text//\"/\'}"
@@ -60,12 +66,13 @@ popup() {
     text="${text//|/｜}"
     text="${text//</＜}"
     text="${text//>/＞}"
-    cmd.exe /c "msg * \"$text\"" 2>/dev/null
+    cmd.exe /c msg "*" "$text" 2>/dev/null
 }
 
 EVENT=$(jq -r '.hook_event_name // "unknown"' <<<"$STDIN")
 
-# v0.8: 判断本会话是否语音桥接一次性调用：state.db 里 sessions.source == 'tool'。
+# v1.0: 判断本会话是否语音呼名一次性调用：state.db 里 sessions.source == 'xiaozhi-voice'。
+# 只认专用 source，不再匹配通用的 tool source（别的 --source tool 调用不应被静默）。
 # 只在这三类事件真正要动作前调用，不要放脚本顶层（pre_tool_call 每个工具调用都触发，
 # 每次都起 python 查库会拖慢所有工具调用）。
 is_voice_bridge_session() {
@@ -75,7 +82,7 @@ is_voice_bridge_session() {
     db="${HERMES_HOME:-$HOME/.hermes}/state.db"
     [ -f "$db" ] || return 1
     py=$(command -v python3 || command -v python) || return 1
-    "$py" - "$db" "$sid" 2>/dev/null <<'PY' | grep -qx 'tool'
+    "$py" - "$db" "$sid" 2>/dev/null <<'PY' | grep -qx 'xiaozhi-voice'
 import sqlite3, sys
 try:
     con = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
@@ -119,7 +126,7 @@ case "$EVENT" in
                 "$(date '+%F %T')" "$EVENT" >> "${XIAOZHI_HOOK_DEBUG_LOG:-/tmp/hermes-hook-debug.log}"
             exit 0
         fi
-        popup "Hermes 回答完成"
+        popup "Hermes 任务已完成"
         notify_board excited "Hermes 任务已完成"
         ;;
 
@@ -130,18 +137,8 @@ case "$EVENT" in
         SURFACE=$(jq -r '.extra.surface // ""' <<<"$STDIN")
         [ "$SURFACE" = "smart" ] && exit 0
         is_voice_bridge_session && exit 0
-        # 命令/描述在 payload 的 extra 对象里（顶层只有 tool_name/args 等核心键）。
-        # 按字符截断（.[0:120]），head -c 会把中文切成非法 UTF-8。
-        CMD=$(jq -r '.extra.command // "" | .[0:120]' <<<"$STDIN")
-        DESC=$(jq -r '.extra.description // "" | .[0:80]' <<<"$STDIN")
-        if [ -n "$CMD" ]; then
-            MESSAGE="Hermes 需要你授权审批 ${CMD}"
-        elif [ -n "$DESC" ]; then
-            MESSAGE="Hermes 需要你授权审批 (${DESC})"
-        else
-            MESSAGE="Hermes 需要你授权审批"
-        fi
-        popup "$MESSAGE"
+        # 弹窗文案固定（v0.9）：不拼接命令/描述，与板子语音逐字一致。
+        popup "Hermes 需要你授权"
         notify_board silly "Hermes 需要你授权"
         ;;
 
@@ -150,7 +147,7 @@ case "$EVENT" in
         TOOL=$(jq -r '.tool_name // ""' <<<"$STDIN")
         if [ "$TOOL" = "clarify" ]; then
             is_voice_bridge_session && exit 0
-            popup "Hermes 需要你做选择"
+            popup "Hermes 需要你做出选择"
             notify_board shocked "Hermes 需要你做出选择"
         fi
         ;;

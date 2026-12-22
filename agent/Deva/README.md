@@ -126,11 +126,10 @@ type 会话文件.json | node agent\Deva\notify.mjs --explain
 ## 说明
 
 - **三句固定话术缓存**：`config/assets/deva_notify_{approval,clarify,done}.wav` 已生成
-  （EdgeTTS `zh-CN-XiaoxiaoNeural`，24 kHz 单声道，与对话同音色）。**中台侧接线进行中**
-  （`notifyHandle.py` 的 `FIXED_NOTIFY_AUDIO` / `FIXED_NOTIFY_AGENTS` 加 Deva 三条/一行，
-  见 `notes/任务计划-Deva接入-20261222.md`，改完要重启中台）：接线落地前推送仍可用，缓存
-  缺失时中台回落实时合成，只慢一两秒；重新克隆后 wav 不在库里，跑 `tools/gen-notify-audio.py`
-  重生成。
+  （EdgeTTS `zh-CN-XiaoxiaoNeural`，24 kHz 单声道，与对话同音色）。中台侧已接线
+  （`notifyHandle.py` 的 `FIXED_NOTIFY_AUDIO` / `FIXED_NOTIFY_AGENTS` 已含 Deva 三条/一行，
+  改完要重启中台）：缓存缺失时中台回落实时合成，只慢一两秒；重新克隆后 wav 不在库里，
+  跑 `tools/gen-notify-audio.py` 重生成。
 - 推送是 fire-and-forget：失败不重试、不补发，避免板子离线时堆一沓过时提醒。
 - 同一个 kind 8 秒内只推一次（`%TEMP%\deva-notify-state.json`），且**按 kind 跨会话**——
   两个会话同秒各收尾一轮只喊一声。这是已知设计（M1/M2 修好后仅剩边缘兜底作用）。
@@ -192,7 +191,8 @@ node agent\Deva\voice-bridge.mjs --pair "<粘贴刚才复制的链接>"
 - 呼名与内容裁剪在中台做（`voice_agents.deva.names`），客户端不做名字匹配；
   `task.text` 原样提交，客户端不再加提示。
 - 每条任务一个全新远程会话，收尾后归档（Deva 会话列表不留一串「语音：…」）。
-- 中台 60 秒等回传；本地预算 55 秒（`DEVA_VOICE_BUDGET_MS`），到点 stop 会话并回
+- 中台 60 秒等回传；本地预算 55 秒（`DEVA_VOICE_BUDGET_MS`）是硬上限：handshake/new/send
+  三段等待都按剩余预算钳制，归档等收尾动作放在回传之后；到点 stop 会话并回
   `ok:false`「超时」——**所有失败路径都会回传一次**，释放中台 inflight（计划书 §5.7）。
 - 中台不可达按 2s → 5s 退避重试；已取到但回传失败的任务不重试（宁可漏，不重播）。
 
@@ -200,8 +200,9 @@ node agent\Deva\voice-bridge.mjs --pair "<粘贴刚才复制的链接>"
 
 语音会话一旦落盘，watcher 会判出 done 甚至 approval/question，抢在答案前播固定话术。
 处理：voice-bridge 在提交前把会话 id 写进 `%TEMP%\deva-voice-sessions.json`（有效期
-5 分钟），watcher 对标记会话**不推三事件、只把位点持续消费到末尾**；任务收尾（归档 +
-等落盘写完）后才解除标记，旧轮次不会重放成 done。语音桥进程被杀时残留标记按 TTL
+5 分钟），watcher 对标记会话**不推三事件、只把位点持续消费到末尾**；回传后归档、再等
+≥ 2 个 watcher 轮询间隔（`DEVA_NOTIFY_POLL_MS`，默认 800ms → 等 1.6 秒）让位点消费到末尾，
+之后才解除标记，旧轮次不会重放成 done。语音桥进程被杀时残留标记按 TTL
 自然失效。验收口径：说「问一下 Deva 现在几点」，板子**只有答案一声**。
 
 ### 审批与提问（§4.4）
@@ -235,6 +236,9 @@ new/send→落盘判定→回传、审批卡（关/开 autoApprove）、超时�
 - 版本：0.3.0（2026-12-22，语音呼名转 Deva：`voice-remote.mjs` 手机版远程通道协议实现、
   `voice-bridge.mjs` 长轮询客户端与远程执行器、`voice-sessions.mjs` 跨进程静默标记、
   watcher 语音会话静默 + 位点消费、install 双进程自启、mock 端到端 19/19）。
+  0.3.1（2026-12-22，muse v0.3.0 评审整改：语音任务预算改为硬上限（handshake/new/send
+  按剩余时间钳制、归档挪到回传后）、静默解除等待对齐 watcher 轮询间隔（≥2 倍）、
+  listing 型 user 消息不再把未答审批卡判成已答）。
   0.2.1（2026-12-22，第二轮整改 R1–R6：会话压缩位点回退、空白 text 块过滤、
   头注释/BACKFILL 文档对齐、单次 stat、卸载时 kill 失败保留自启）。0.2.0（2026-12-22，
   整改 M1/M2/M3：纯文本收尾才算完成、按新增消息增量判定、字符串型 user 输入纳入交互
