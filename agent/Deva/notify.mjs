@@ -395,11 +395,25 @@ async function main() {
     process.exit(0)
   }
 
+  // --push <kind>：手动推指定话术（approval/question/done），测试链路用。
+  const pushIndex = argv.indexOf('--push')
+  if (pushIndex >= 0) {
+    const kind = argv[pushIndex + 1]
+    if (kind === undefined || EVENTS[kind] === undefined) {
+      process.stdout.write(`--push 需要 approval / question / done 之一，收到：${kind ?? '（缺参）'}\n`)
+      process.exit(2)
+    }
+    push(kind, 'manual')
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    process.exit(0)
+  }
+
   // 只有显式 --explain 才读 stdin；裸跑（交互运行）直接打印用法退出，不挂起。
   if (!flag('--explain')) {
     process.stdout.write(
       '用法：\n'
       + '  node notify.mjs --selftest            推一条测试提醒（验证链路）\n'
+      + '  node notify.mjs --push <kind>         手动推指定话术：approval/question/done\n'
       + '  node notify.mjs --explain < 会话.json  只看这份会话文件会被判成什么，不推送\n',
     )
     process.exit(0)

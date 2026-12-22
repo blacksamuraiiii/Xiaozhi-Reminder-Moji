@@ -75,6 +75,9 @@ node agent\Deva\install.mjs --uninstall    # 停掉 watcher/语音桥并删除�
 # 1) 链路自检：板子应出 excited 脸说「Deva任务已完成」
 node agent\Deva\notify.mjs --selftest
 
+# 1b) 手动推指定话术：--push approval / question / done
+node agent\Deva\notify.mjs --push approval
+
 # 2) 配置自检：看会话目录、密钥来源、推送目标
 node agent\Deva\watcher.mjs --check
 
