@@ -26,8 +26,10 @@
 # v0.9 (2026-12-18): 三类弹窗文案固定且与板子语音逐字一致（完成任务已完成 / 授权需要你授权 /
 #   选择需要你做出选择）；授权不再拼接待审批命令/描述；
 #   popup 改成分参数调用 cmd.exe，弹窗文字不再带双引号。
-# v1.0 (2026-12-22): 静默口径收窄——语音呼名调用改用专用 source `xiaozhi-voice`
-#   （中台 voice_agents.hermes.args 的 --source），不再匹配所有 source=tool 的会话（muse 评审）。
+# v1.0 (2026-12-22): 静默口径收窄——不再只凭 `source=tool` 判定：语音呼名会话的
+#   首条 user 消息必带中台 VOICE_HINT（「回复会被语音播报」），按 source=tool +
+#   该标记命中才静默；其他 `--source tool` 调用不再误杀（muse 评审）。
+#   注：`--source` 只接受 gateway 支持的内置来源，自定义值会报 Gateway does not support source。
 
 STDIN=$(cat)
 
@@ -71,8 +73,9 @@ popup() {
 
 EVENT=$(jq -r '.hook_event_name // "unknown"' <<<"$STDIN")
 
-# v1.0: 判断本会话是否语音呼名一次性调用：state.db 里 sessions.source == 'xiaozhi-voice'。
-# 只认专用 source，不再匹配通用的 tool source（别的 --source tool 调用不应被静默）。
+# v1.0: 判断本会话是否语音呼名一次性调用：state.db 里 sessions.source == 'tool'，且该会话
+# 首条 user 消息含中台加的 VOICE_HINT（「回复会被语音播报」）。只认 tool 太宽（别的
+# --source tool 调用也被静默），而自定义 --source 会被 gateway 拒绝，故用提示词标记收窄。
 # 只在这三类事件真正要动作前调用，不要放脚本顶层（pre_tool_call 每个工具调用都触发，
 # 每次都起 python 查库会拖慢所有工具调用）。
 is_voice_bridge_session() {
@@ -82,12 +85,19 @@ is_voice_bridge_session() {
     db="${HERMES_HOME:-$HOME/.hermes}/state.db"
     [ -f "$db" ] || return 1
     py=$(command -v python3 || command -v python) || return 1
-    "$py" - "$db" "$sid" 2>/dev/null <<'PY' | grep -qx 'xiaozhi-voice'
+    "$py" - "$db" "$sid" 2>/dev/null <<'PY' | grep -qx 'voice'
 import sqlite3, sys
 try:
     con = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
     row = con.execute("select source from sessions where id=?", (sys.argv[2],)).fetchone()
-    print(row[0] if row else "")
+    if not row or row[0] != "tool":
+        print("")
+    else:
+        hit = con.execute(
+            "select 1 from messages where session_id=? and role='user' and content like ? limit 1",
+            (sys.argv[2], "%回复会被语音播报%"),
+        ).fetchone()
+        print("voice" if hit else "")
 except Exception:
     print("")
 PY
